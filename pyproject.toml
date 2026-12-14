@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sts2gpu"
+version = "0.1.1"
+description = "Batched Slay the Spire 2 campaign simulation on CUDA with a PyTorch interface"
+readme = "README.md"
+keywords = ["cuda", "pytorch", "reinforcement-learning", "slay-the-spire-2", "simulator"]
+requires-python = ">=3.10"
+dependencies = ["torch>=2.2"]
+
+[project.urls]
+Repository = "https://github.com/Tairitsu-Aya/sts2gpu"
+Issues = "https://github.com/Tairitsu-Aya/sts2gpu/issues"
+
+[tool.setuptools]
+packages = ["sts2gpu"]
+
+[tool.setuptools.package-data]
+sts2gpu = ["*.cu", "*.cuh"]
