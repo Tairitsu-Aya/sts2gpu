@@ -9,10 +9,19 @@ enum LastFields {
 // both a physical card and its remaining number of attempts. Two frames
 // occupy the gap between red and orb registers. The last 61 words in
 // cold pile 5 are disjoint from sx_binding's 61 inline candidate slots.
-enum { F_DEPTH=890, F_FRAME=891, F_INLINE=2, F_LIMIT=32 };
+enum { F_DEPTH=890, F_FRAME=891, F_INLINE=2, F_LIMIT=32, F_RET_N=955, F_RET_WAIT=956 };
 static_assert(F_DEPTH>=RED_QUEUE+RED_LIMIT && F_FRAME+F_INLINE*2<=D_CREATIVE);
+static_assert(F_RET_WAIT+4<=960,"final_cards slots 955..959");
 static_assert(2*(F_LIMIT-F_INLINE)<=61);
-D int final_pending_plays(Battle& b) {return b[F_DEPTH]+int(b[F_CATA_HELD]!=0);}
+D int final_pending_plays(Battle& b) {
+    int pending=b[F_DEPTH]+int(b[F_CATA_HELD]!=0);
+    // Slow counts completed plays, excluding parents awaiting their children.
+    Route r=inv_route(b);
+    for(int i=0;i<min(64,b[D_AUTO_COUNT]);++i)
+        if((unsigned(r[I_RETURN_MASK+i/32])>>(i%32))&1)
+            pending+=type(b[AUTOPLAY_CARDS+i])!=H_Survivor;
+    return pending;
+}
 D int& f_frame(Battle& b,int depth,int field) {
     if(depth<F_INLINE)return b[F_FRAME+2*depth+field];
     return b.cold(5,PILE_CAP-1-2*(depth-F_INLINE)-field);
@@ -21,14 +30,17 @@ D int& f_frame(Battle& b,int depth,int field) {
 // at revival would let the next turn's death hooks see a stale Doom value.
 D void clear_illusion_debuffs(Battle& b,int j) {
     Route r=inv_route(b);
+    b[COPIED_IMBALANCED]&=~(1<<j);
     r[I_POISON+j]=r[I_DOOM+j]=r[I_DEMISE+j]=r[I_SHRINK+j]=0;
-    b[NC_SIC+j]=b[NC_OBLIVION+j]=b[NC_DEBILITATE+j]=b[S_STRANGLE+j]=0;
+    b[NC_SIC+j]=b[NC_OBLIVION+j]=b[NC_DEBILITATE+j]=b[S_STRANGLE+j]=b[NC_HANG+j]=0;
 }
 // Reusing a vacant coordinate does not transfer debuffs from the dead
 // creature. Resurrection, which preserves identity, bypasses summon().
 D void clear_summon_status(Battle& b,int j) {
     Route r=inv_route(b);
+    b[COPIED_IMBALANCED]&=~(1<<j);
     r[I_POISON+j]=r[I_DOOM+j]=r[I_DEMISE+j]=r[I_SHRINK+j]=r[I_SHACKLE+j]=0;
+    b[TEMP_LOSS+j]=b[TEMP_LOSS_HIGH+j]=0;
     b[NC_SIC+j]=b[NC_OBLIVION+j]=b[NC_PRIMED+j]=b[NC_HANG+j]=0;
     b[NC_DEBILITATE+j]=b[S_STRANGLE+j]=b[F_STUN+j]=0;
     b[SP_DISLIKE+j]=b[SP_HITS+j]=b[SP_CONQUEROR+j]=0;
@@ -107,19 +119,19 @@ B_SLOW int f_pool(Battle& b,int t,int ban= -1) {
  for(int i=0;i<count;++i) {
     int id=ids[t==N_Splash?i:r.roll_stream(R_COMBAT_CARD_GENERATION,n)];
     if(!card_enabled(id)){r.unsupported(3,id);return 0;}
-    if(t==N_Entropy)return 2*id+1;
+    if(t==N_Entropy)return generated_card(b,2*id+1);
     int c=2*id+1+b[F_UP];
-    if(t==N_Splash)b[F_OPTIONS+i]=c|I_TURN_FREE;
-    else sp_generate(b,c);
+    if(t==N_Splash)b[F_OPTIONS+i]=inv_turn_free(c);
+    else sp_generate(b,generated_card(b,c));
  }
  return count;
 }
 D void f_take(Battle& b,int i) {
  int slot=b[F_OPTIONS+i],t=b[F_PICK],c=f_item(b,i),pile=b[F_PILE];
- if(t==N_Splash)sp_generate(b,generated_attack(b,c));
+ if(t==N_Splash)sp_generate(b,generated_card(b,c));
  else if(t==N_Entropy) {
     int replacement=f_pool(b,t,type(c));
-    if(replacement)b[HAND+slot]=replacement;
+    if(replacement) { b[HAND+slot]=replacement; inv_generated(b,replacement,true); }
  } else sx_hand(b,sx_remove(b,pile,slot));
  for(int j=0;j<b[F_COUNT];++j) {
     int& p=b[F_OPTIONS+j];
@@ -129,12 +141,25 @@ D void f_take(Battle& b,int i) {
  --b[F_COUNT];--b[F_LEFT];
 }
 D void f_offer(Battle&,int,int,int,int);
+D bool final_pop_return(Battle& b,int t) {
+    for(int i=b[F_RET_N]-1;i>=0;--i) {
+        if(b[F_RET_WAIT+i]==t) {
+            for(int j=i+1;j<b[F_RET_N];++j) b[F_RET_WAIT+j-1]=b[F_RET_WAIT+j];
+            --b[F_RET_N];
+            return true;
+        }
+    }
+    return false;
+}
 D void final_discard(Battle& b,int card) {
-    if(b[F_RETURN]) {
+    if(final_pop_return(b,type(card))) {
         sx_top(b,card);
-        if(b[F_REBOUND])--b[F_REBOUND];
-        b[F_RETURN]=0;
-    } else b[DISCARD+b[NS]++]=card;
+        return;
+    }
+#ifdef NATIVE_ORBS
+    if(orb_feral_take(b,card)) return;
+#endif
+    b[DISCARD+b[NS]++]=card;
 }
 D void final_select(Battle& b,int a) {
  if(a>=62){b[F_PAGE]+=a==62?-1:1;return;}
@@ -144,26 +169,40 @@ D void final_select(Battle& b,int a) {
     if(b[F_COUNT] && b[F_LEFT])return;
  }
  b[F_PICK]=0;
+ if(b[F_REMAIN]) {int n=b[F_REMAIN];b[F_REMAIN]=0;b.draw(n,false,true);}
+ if((b[C_DEFER_TURN]&64) && !b[F_PICK]) {
+    b[C_DEFER_TURN]&=~64;
+#ifdef NATIVE_RED
+    if(red_has_queued_draws(b)) red_queue_no_draw(b);
+    else
+#endif
+    ++b[NO_DRAW];
+ }
+ bool force_exhaust=(b[C_DEFER_TURN]&128)!=0; b[C_DEFER_TURN]&=~128;
  if(b[F_HELD]) {
-    bool exhausted=effect_exhaust(b,b[F_HELD],effect_kw(b[F_HELD])&1);
+    Route owner=inv_route(b);
+    bool exhausted=force_exhaust || effect_exhaust(b,b[F_HELD],effect_kw(b[F_HELD])&1) || (owner[I_REPLAY]&2);
     if(inv_enchantment(b[F_HELD])==IE_CORRUPTED)inv_self_loss(b,2);
     int c=inv_deferred_card(b,b[F_HELD]);b[F_HELD]=0;
-    Route owner=inv_route(b);
     inv_club_after_play(b,owner);
     inv_finish_attack_selection(b,c);
     if(b[SP_FIRST]&8) {
         b[SP_FIRST]&=7;
         if(b[HP] && !b.dead())inv_random_damage(b,owner,b[SP_VIOLENT]);
     }
-    if(exhausted) {
-        b[EXHAUST+b[NX]++]=c;
-        Route r=inv_route(b);inv_exhausts(b,r,1);
-    } else if(played_kind(c)!=3)final_discard(b,c);
+    if(!owner[I_DELAYED]) {
+        if(exhausted) {
+            b[EXHAUST+b[NX]++]=c;
+            inv_exhausts(b,owner,1);
+        } else if(played_kind(c)!=3)final_discard(b,c);
+    }
+    if(played_kind(c)==1) skill_calamity(b);
+    if(inv_finish_deferred_play(b)) effect_finish_deferred(b,c);
+    if(!(b[FX_CURRENT_CARD]>>16)) ext_after_card_played(b,c);
     // A draw-pile choice is still part of the card play. Unceasing Top
     // sees the resolved hand, never the temporarily empty one.
-    if(!b[NH] && inv_has(owner,IR_Top) && !b.dead())b.draw(1);
+    inv_try_top(b);
  }
- if(b[F_REMAIN]) {int n=b[F_REMAIN];b[F_REMAIN]=0;b.draw(n,false,true);}
  if(!b[F_PICK] && b[F_AFTER_DRAW]) {
     int amount=b[F_AFTER_DRAW];b[F_AFTER_DRAW]=0;f_offer(b,N_Entropy,0,0,amount);
  }
@@ -207,11 +246,11 @@ D void f_offer(Battle& b,int t,int card,int pile,int amount) {
  if(n>PILE_CAP){b[X_CAPACITY]=90000+__LINE__;return;}
  b[F_COUNT]=n;b[F_PILE]=pile;b[F_PICK]=t;b[F_LEFT]=min(n,amount);
  if(pile==1)for(int i=1;i<n;++i) {
-    int slot=b[F_OPTIONS+i],j=i,key=sx_sort_key(f_item(b,i));
+    int slot=b[F_OPTIONS+i],j=i,key=sx_sort_key(b,f_item(b,i));
     // FromCombatPile filters first, then stable-sorts by rarity and model.
     // Preserve the draw pile order of ties even after sampling candidates.
     while(j) {
-        int prior=sx_sort_key(f_item(b,j-1));
+        int prior=sx_sort_key(b,f_item(b,j-1));
         if(prior<key || (prior==key && b[F_OPTIONS+j-1]<slot))break;
         b[F_OPTIONS+j]=b[F_OPTIONS+j-1];--j;
     }
@@ -225,44 +264,93 @@ D void f_offer(Battle& b,int t,int card,int pile,int amount) {
 D void final_shuffle(Battle& b) {
  if(b[F_STRAT])f_offer(b,N_Stratagem,0,1,b[F_STRAT]);
 }
+D void final_loc_add(Battle& b,int id) {
+ int v=b[F_RETURN], shift=0;
+ for(; shift<16 && ((v>>shift)&15); shift+=4)
+     if(((v>>shift)&15)==id) return;
+ if(shift<16) b[F_RETURN]|=id<<shift;
+}
+D void final_loc_drop(Battle& b,int id) {
+ int v=b[F_RETURN], out=0, dst=0;
+ for(int s=0; s<16 && ((v>>s)&15); s+=4) {
+     int k=(v>>s)&15;
+     if(k!=id) { out|=k<<dst; dst+=4; }
+ }
+ b[F_RETURN]=out;
+}
 D void final_before(Battle& b,int c,int e) {
- int k=played_kind(c);
- b[F_RETURN]=b[F_REBOUND] || ((k==1 || k==2) && b[F_PLAYED]<b[F_NOSTALGIA]);
- b[F_PLAYED]+=k==1 || k==2;
+ Route r=inv_route(b);
  b[F_BLOCK]=b[BLOCK];b[F_UP]=upgraded(c);
+ if(r[I_REPLAY]) return;
+ int k=played_kind(c), t=type(c);
+ bool self_move=t==N_ParticleWall || t==N_ShiningStrike;
+ bool played_inc=k==1 || k==2;
+ if(!r[I_COPY_ACTIVE] && !self_move && k!=3) {
+    int loc=((effect_kw(c)&1) || inv_enchantment(c)==IE_GOOPY)?1:0;
+    bool feral=b[D_RETURN] || (r[I_IN_FLIGHT] && !r[I_PAID] && k==1 && b[D_FERAL] && b[D_ZERO]<b[D_FERAL]);
+    for(int m=b[F_RETURN]; m; m>>=4) {
+        switch(m&15) {
+            case 1: if(feral) loc=3; break;
+            case 2: if(!loc && b[F_REBOUND]>0) { loc=2; if(!--b[F_REBOUND]) final_loc_drop(b,2); } break;
+            case 3: if(!loc && played_inc && b[F_PLAYED]<b[F_NOSTALGIA]) loc=2; break;
+            case 4: if(k==2 && b[C_CORRUPTION]) loc=1; break;
+        }
+    }
+    if(loc==2) {
+        if(b[F_RET_N]<4) b[F_RET_WAIT+b[F_RET_N]++]=t;
+        else b[X_CAPACITY]=90000+__LINE__;
+    }
+ }
+ b[F_PLAYED]+=played_inc;
 }
 D void final_after(Battle& b,int c,int e) {
  int t=type(c);
- if(t==N_TheHunt && !b[e] && b[F_ELIGIBLE])++b[F_HUNT];
+ Route r=inv_route(b);
  if(t==N_ToricToughness) {
     int gain=positive(b[BLOCK]-b[F_BLOCK]);b[F_TORIC0]+=gain;b[F_TORIC1]+=gain;
  }
  if(b[F_PICK] && !b[F_HELD])b[F_HELD]=c;
- if(!b.pending_discard() && b[F_RETURN] && b[NS] && type(b[DISCARD+b[NS]-1])==t) {
-    int card=b[DISCARD+--b[NS]];
-    // Nostalgia and Rebound move the played instance. Its upgrade must
-    // follow it to Draw instead of searching the old discard position.
-    if(t==N_Fetch)card|=1<<16;
-    final_discard(b,inv_deferred_card(b,card));
+ if(!r[I_IN_FLIGHT] && !b.pending_discard()) {
+    if(b[NS] && type(b[DISCARD+b[NS]-1])==t && final_pop_return(b,t)) {
+        int card=b[DISCARD+--b[NS]];
+        // Nostalgia and Rebound move the played instance. Its upgrade must
+        // follow it to Draw instead of searching the old discard position.
+        if(t==N_Fetch)card|=1<<16;
+        sx_top(b,inv_deferred_card(b,card));
+    } else final_pop_return(b,t);
  }
- if(t==N_Rebound)++b[F_REBOUND];
- if(t==N_Whistle && b[e]) {
+ if(t==N_Rebound){if(!b[F_REBOUND])final_loc_add(b,2);++b[F_REBOUND];}
+ if(t==N_Whistle && b[e])final_apply_stun(b,e);
+ if(t==N_Jackpot && b[HP])f_pool(b,t);
+}
+D void final_apply_stun(Battle& b,int e) {
+    if(!fx_can_stun(b,e)) return;
     int j=fx_slot(e);
     if(!b[F_STUN+j])b[F_STUN+j]=b[e+MOVE]+1;
     b[e+MOVE]=STUNNED;b[e+DAMAGE]=b[e+HITS]=0;
- }
- if(t==N_Jackpot && b[HP])f_pool(b,t);
 }
 D bool final_stun(Battle& b,int e) {
  int& next=b[F_STUN+fx_slot(e)];
  if(!next)return false;
+ // Interruptions such as a phase change supersede the saved intent.
+ if(b[e+MOVE]!=STUNNED){next=0;return false;}
  b[e+MOVE]=next-1;next=0;return true;
 }
-D void final_turn(Battle& b) {
- b[BLOCK]+=b[F_TORIC0];b[F_TORIC0]=b[F_TORIC1];b[F_TORIC1]=0;
- if(b[F_ENTROPY])f_offer(b,N_Entropy,0,0,b[F_ENTROPY]);
+D bool defer_loop(Battle& b) {
+    if(!(b[C_DEFER_TURN]&4))return false;
+    b[C_DEFER_TURN]|=8;
+    return true;
 }
-D void final_end(Battle& b) {b[F_PLAYED]=b[F_REBOUND]=0;}
+D void final_turn(Battle& b) {
+ {Route owner=inv_route(b);effect_unpowered_block(b,owner,b[F_TORIC0]);}b[F_TORIC0]=b[F_TORIC1];b[F_TORIC1]=0;
+ // Each instance loses a turn independently, including zero-block instances.
+ b[TORIC_TURNS]=b[TORIC_NEW];b[TORIC_NEW]=0;
+ if(b[F_ENTROPY]) {
+    if(b[SX_DEFER_DRAW]) b[F_AFTER_DRAW]+=b[F_ENTROPY];
+    else f_offer(b,N_Entropy,0,0,b[F_ENTROPY]);
+ }
+}
+D void final_end(Battle& b) {b[F_PLAYED]=b[F_REBOUND]=b[F_RET_N]=0;final_loc_drop(b,2);}
 D void final_victory(Battle& b,Route& r) {r[937]+=b[F_HUNT];b[F_HUNT]=0;}
 
 // BeatDown's snapshot contains card references. A preceding nested attack
@@ -316,6 +404,7 @@ B_SLOW void final_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,in
     break;
  case N_Entropy:
     if(!b[F_ENTROPY] && (b[RED_INFERNO_HP] || b[RED_MANTLE_HP]))b[C_DEFER_TURN]|=2;
+    if(!b[F_ENTROPY] && !b[O_LOOP])b[C_DEFER_TURN]|=4;
     ++b[F_ENTROPY];break;
  case N_HiddenGem:{
     int n=f_prepare(b,1,t);
@@ -333,9 +422,13 @@ B_SLOW void final_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,in
         if(u && !upgraded(b[EXHAUST+i]))++b[EXHAUST+i];
     }
     break;
- case N_Nostalgia:++b[F_NOSTALGIA];break;
+ case N_Nostalgia:if(!b[F_NOSTALGIA])final_loc_add(b,3);++b[F_NOSTALGIA];break;
  case N_Rebound:dmg=9+3*u;break;
- case N_SeekerStrike:dmg=9+3*u;f_offer(b,t,c,1,1);break;
+ case N_SeekerStrike:
+    b.hit(e,9+3*u,b[SHRINK]);
+    if(b.dead()||!b[HP]){if(b[HP])inv_route(b).next_stream(R_COMBAT_CARD_SELECTION);break;}
+    f_offer(b,t,c,1,1);
+    break;
  case N_Stratagem:++b[F_STRAT];break;
  case N_TheDevil:{
     // Preload children in Play. Resolve the parent after their result piles.
@@ -347,7 +440,7 @@ B_SLOW void final_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,in
         r[I_IN_FLIGHT]=1;
     }
     int count=b[NH],old=b[912];
-    while(b[NH])b[EXHAUST+b[NX]++]=sx_remove(b,0,0);
+    while(b[NH]) { b[EXHAUST+b[NX]++]=sx_remove(b,0,0); inv_fire_exhaust(b,1); }
     sx_top_auto(b,count);
     if(u)for(int j=old;j<b[912];++j) {
         int& card=b[AUTOPLAY_CARDS+j];
@@ -357,21 +450,22 @@ B_SLOW void final_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,in
     break;
  }
  case N_TheHunt:{
-    int k=b[e+KIND];
-    b[F_ELIGIBLE]=k!=M_TorchHeadAmalgam && k!=M_KinFollower && k!=M_EyeWithTeeth &&
-        k!=M_Parafright && k!=M_ToughEgg && k!=M_GasBomb && k!=M_Guardbot &&
-        k!=M_Noisebot && k!=M_Stabbot && k!=M_Zapbot;
-    dmg=10+5*u; break;
+    bool fatal=fatal_allowed(b,e);
+    if(b.hit(e,10+5*u,b[SHRINK]) && fatal)++b[F_HUNT];
+    break;
  }
  case N_TheLovers:f_pool(b,t);break;
  case N_TheMagician:
     orb_resize(b,3+u);
     for(int i=0;i<3+u;++i)orb_channel(b,1+r.roll_stream(R_COMBAT_ORBS,5),1);
     break;
- case N_ToricToughness:block=5+2*u;break;
+ case N_ToricToughness:++b[TORIC_NEW];b[TORIC_TURNS]+=2;block=5+2*u;break;
  case N_Whistle:dmg=33+11*u;break;
  case N_Splash:f_offer(b,t,c,4,1);break;
- case N_NeowsFury:dmg=10+4*u;f_offer(b,t,c,2,min(10-b[NH],2+u));break;
+ case N_NeowsFury:
+    // A kill can fill the hand through Gremlin Horn before retrieval.
+    b.hit(e,10+4*u,b[SHRINK]);
+    f_offer(b,t,c,2,min(10-b[NH],2+u));break;
  }
 }
 B_SLOW void final_control(Battle& b) {
@@ -383,7 +477,13 @@ B_SLOW void final_control(Battle& b) {
         while(i<b[NX] && type(b[EXHAUST+i])!=N_Shiv)++i;
         if(i==b[NX] || !ext_target(b,e)){b[F_KNIVES]=0;continue;}
         --b[F_KNIVES];
-        int c=sx_remove(b,3,i);r[I_SENTINEL]=c|I_FREE;
+        int card=b[EXHAUST+i];
+        bool veto=(b[SX_BLUNT] && !b[SX_ENCORE]) || !ext_playable(b,card) ||
+                  (b[RINGING] && b[PLAYED]) || (b[X_SLOTH] && b[PLAYED]>=3) ||
+                  ((r[R_ACT2_CHOSEN]==200 || r[R_ACT3_CHOSEN]==200) && b[PLAYED]>=6);
+        if(!veto && b[PLAYED]>=3) for(int j=0;j<b[NH];++j) veto|=type(b[HAND+j])==N_Normality;
+        if(veto) { inv_exhausts(b,r,1); continue; }
+        int c=sx_remove(b,3,i);r[I_SENTINEL]=c;
         inv_play(b,r,10,e);
         if(!(c&I_FREE) && b[NX] && type(b[EXHAUST+b[NX]-1])==N_Shiv)b[EXHAUST+b[NX]-1]&=~I_FREE;
     } else if(b[F_CATA] || b[F_FOOL]) {
@@ -395,11 +495,12 @@ B_SLOW void final_control(Battle& b) {
         bool bound=!pile && ((b[X_BOUND]>>slot)&1);
         int card=sx_remove(b,pile,slot);
         if(bound && b[X_USED_BOUND]) {
-            if(effect_exhaust(b,card,effect_kw(card)&1))b[EXHAUST+b[NX]++]=card;
+            if(effect_exhaust(b,card,effect_kw(card)&1)){b[EXHAUST+b[NX]++]=card;inv_fire_exhaust(b,1);}
             else final_discard(b,card);
             continue;
         }
-        if(bound)b[X_USED_BOUND]=1;
+        bool encore_veto=b[SX_BLUNT] && !b[SX_ENCORE];
+        if(bound && !encore_veto)b[X_USED_BOUND]=1;
         sx_auto(b,card);
         inv_resume(b,r);
     } else if(b[F_CATA_HELD]) {
@@ -409,6 +510,7 @@ B_SLOW void final_control(Battle& b) {
             inv_club_after_play(b,r);
             ext_wither_after_play(b);
         }
+        ext_after_card_played(b,card);
         if(inv_has(r,IR_Razor) && inv_upgradeable(card))level_up(card);
         if(effect_kw(card)&1){b[EXHAUST+b[NX]++]=card;inv_exhausts(b,r,1);}
         else final_discard(b,card);
@@ -442,8 +544,8 @@ D void finish_terminal_selections(Battle& b) {
 // A generated sentinel is free only for its own execution. An interactive
 // choice may have retained the card outside the normal result stacks.
 D void clear_sentinel_cost(Battle& b,int t) {
-    const int slots[]={H_DISCARD,C_PENDING,NC_PENDING,F_HELD,S_CHOICE,D_PICK_CARD,SX_ORIGIN,F_CATA_HELD};
-    for(int j=0;j<8;++j) {
+    const int slots[]={H_DISCARD,C_PENDING,NC_PENDING,F_HELD,S_CHOICE,D_PICK_CARD,SX_ORIGIN,SX_DEFER,F_CATA_HELD};
+    for(int j=0;j<int(sizeof(slots)/sizeof(slots[0]));++j) {
         int& held=b[slots[j]];
         if(held && type(held)==t)held&=~I_FREE;
     }

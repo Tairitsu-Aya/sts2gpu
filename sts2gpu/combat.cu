@@ -47,11 +47,17 @@ D int red_cost(Battle&,int,int);
 D bool red_can(Battle&,int);
 D void red_before(Battle&,int,int);
 D void red_drawn(Battle&,int);
+D void red_pause_draw(Battle&,int,bool);
+D bool red_has_queued_draws(Battle&);
+D void red_queue_no_draw(Battle&);
 D bool red_card(int);
 D void red_predraw(Battle&);
 D void red_play(Battle&,int,int,int&,int&,int&,int&,int&,int&,int&,bool&,bool&,bool&,int);
 D void red_after(Battle&,int,int);
+D bool red_force_exhaust(Battle&);
 #endif
+D int inv_x_bonus(Battle&);
+D void inv_fire_exhaust(Battle&,int);
 D bool inv_extra_turn(Battle&);
 D void inv_finish_enemies(Battle&);
 D void inv_begin_enemy_side(Battle&);
@@ -61,11 +67,13 @@ D bool inv_dies_before_intent(Battle&,int);
 D void inv_summon(Battle&,int);
 D int inv_deferred_card(Battle&,int);
 D bool inv_survivor_discard(Battle&,int,bool);
+D bool inv_is_delayed(Battle&);
 D void special_melody_draw(Battle&);
 D void ext_wither_after_play(Battle&);
 D void inv_play_draws(Battle&,int,bool);
 D void red_juggle(Battle&,int,int);
-D void red_vicious_draw(Battle&);
+D void red_status_loss(Battle&,int);
+D void red_on_hp_loss(Battle&);
 D int played_kind(int);
 D bool card_sly(Battle&,int);
 #ifdef NATIVE_ENCHANT
@@ -77,6 +85,8 @@ D bool final_card(int);
 D bool final_stun(Battle&,int);
 D void final_before(Battle&,int,int);
 D void final_discard(Battle&,int);
+D void final_loc_add(Battle&,int);
+D void final_loc_drop(Battle&,int);
 D int final_pending_plays(Battle&);
 D void final_after(Battle&,int,int);
 D void final_shuffle(Battle&);
@@ -98,15 +108,28 @@ D bool skill_targets_one(Battle&,int);
 D int skill_shiv_bonus(Battle&);
 D bool phantom_retain(Battle&,int);
 D void skill_hit(Battle&,int,int,int);
-D void skill_drew(Battle&,int);
+D void skill_drew(Battle&,int,bool);
 D void skill_finish_draw(Battle&);
 D int skill_block(Battle&,int,int);
+D bool skill_no_block(Battle&);
 D int skill_damage(Battle&,int,int);
 D void skill_disposition(Battle&,int&);
+D int skill_thrash_shiv_bonus(Battle&);
+D int skill_get_strangle(Battle&,int);
+D void skill_add_strangle(Battle&,int,int);
+D void skill_mark_sly(Battle&,int&);
+D void skill_finish_hermit(Battle&);
+D int s_generate(Battle&,int,int,int);
+D void skill_calamity(Battle&);
+D void skill_finish_serpent(Battle&,int);
 #endif
 #ifdef NATIVE_SPECIAL
-D int special_damage(Battle&,int,int);
+D void sp_unlock_arrow(Battle&,int);
+D int special_damage(Battle&,int,int,long long=1,long long=1);
+D int special_aim_bonus(Battle&);
+D int special_local_cost(Battle&,int,int);
 D int special_cost(Battle&,int,int);
+D void sp_victims(Battle&,int,bool);
 D bool special_card(int);
 D bool special_can(Battle&,int);
 D void special_play(Battle&,int,int,int&,int&,int&,int&,int&,int&,int&,bool&,bool&,bool&,int);
@@ -118,10 +141,18 @@ D void special_drawn(Battle&,int);
 #endif
 #endif
 #ifdef NATIVE_NECRO
-D int necro_cost(Battle&,int,int);
+D int necro_local_cost(Battle&,int,int);
+D int necro_cost(Battle&,int,int,bool);
 D int replay_handle(int);
 D bool nc_counter(int);
 D void hopper_tag_deck(Battle&);
+D int assign_handle(int,int);
+D bool nc_enlightened(Battle&,int);
+D void nc_set_master_sly(Battle&,int&);
+D int nc_max_osty(Battle&);
+D int claw_birth(Battle&,int);
+D int nc_osty_count(Battle&);
+D void nc_reset_melancholy_baseline(Battle&,int&);
 D bool necro_card(int);
 D bool necro_can(Battle&,int);
 D int necro_attack(Battle&,int,int);
@@ -135,7 +166,9 @@ D void necro_play(Battle&,int,int,int&,int&,int&,int&,int&,int&,int&,bool&,bool&
 #endif
 #ifdef NATIVE_EFFECTS
 D int effect_kw(int);
-D int effect_cost(Battle&,int,int);
+D int effect_cost(Battle&,int,int,bool);
+D int effect_clone_card(Battle&,int);
+D void discard_after_sly(Battle&,int);
 D bool effect_can(Battle&,int);
 D void effect_before(Battle&,int);
 D void effect_notify_block(Battle&);
@@ -143,23 +176,55 @@ D void effect_delayed_block(Battle&,int);
 B_SLOW void effect_play(Battle&,int,int,int&,int&,int&,int&,int&,int&,int&,bool&,bool&,bool&,int);
 B_SLOW void effect_after(Battle&,int,int);
 D void effect_finish(Battle&,int,int);
+D void effect_finish_deferred(Battle&,int);
+D void effect_defer_stratagem(Battle&,bool,bool);
 #endif
 #ifdef NATIVE_ORBS
 D bool orb_card(int);
+D int orb_local_price(Battle&,int,int);
+D int orb_price(Battle&,int,int,bool);
+D bool orb_feral_take(Battle&,int);
 D void orb_before_draw(Battle&);
 D void orb_play(Battle&,int,int,int&,int&,int&,int&,int&,int&,int&,bool&,bool&,bool&,int);
 D void orb_after(Battle&,int,int);
 #endif
+D int fx_active_move(Battle&,int);
+D bool fx_can_stun(Battle&,int);
+D int fx_order(Battle&,int,int);
+D void ext_after_card_played(Battle&,int);
 D bool ext_preserve_dead(Battle&,int);
 D bool ext_finished(Battle&);
 D void ext_unpowered(Battle&,int);
 #ifdef NATIVE_INVENTORY
+struct Route;
+D int inv_override(Battle&,int,int);
+D int inv_stage2(Battle&,int,int);
 D int inv_cost(Battle&,int,int,bool);
+B_SLOW void inv_set_turn_cost(Battle&,int&,int,bool);
+B_SLOW void inv_set_turn_free(Battle&,int&);
+B_SLOW void inv_add_until_played(Battle&,int&,int);
+B_SLOW void inv_set_enlighten_combat(Battle&,int&);
+D void inv_clone_card_ext(Battle&,int,int,int);
+D void inv_add_str(Battle&,int);
+D void inv_after_side_turn_end(Battle&,Route&);
+D bool inv_manual_play(Battle&);
+D int inv_ext_read(Battle&,int,int,int);
+D bool inv_enchant_disabled(Battle&,int);
 D int inv_on_paid(Battle&,int);
 D int inv_sort_suffix(int);
+D int inv_sort_cost(Battle&,int);
+D int inv_sort_suffix(Battle&,int);
 D int inv_focus(Battle&);
 D int inv_orb_capacity(Battle&);
-D void inv_before_card(Battle&,int,int);
+D void inv_before_card(Battle&,int,int,int);
+D bool inv_star_free(int);
+D int inv_turn_free(int);
+D void inv_record_play_outcome(Battle&);
+D bool inv_finish_deferred_play(Battle&);
+D void inv_try_top(Battle&);
+D int inv_energy_spent(Battle&);
+D void inv_claim_attack(Battle&);
+D int inv_preserve_energy(Battle&,int);
 D void inv_after_card(Battle&,int,int,bool,bool,int);
 D int inv_block(Battle&,int,int);
 D int inv_damage(Battle&,int,int);
@@ -170,8 +235,9 @@ D void inv_got_hit(Battle&,int,int);
 D void inv_on_death(Battle&);
 D void inv_broke_block(Battle&,int);
 D void necro_pet_loss(Battle&,int);
+D void necro_death(Battle&);
 D void inv_enemy_action(Battle&,int);
-D void inv_self_loss(Battle&,int);
+D void inv_self_loss(Battle&,int,bool blockable=false);
 D void inv_shuffle(Battle&);
 D int inv_drawn(Battle&,int);
 D bool inv_debuff(Battle&,int,int);
@@ -183,6 +249,9 @@ D void ext_before(Battle&, int e);
 D void ext_after(Battle&, int e);
 D int ext_block(Battle&, int raw);
 D void ext_debuff(Battle&, int e, int vuln, int weak);
+D void nc_debuff_applied(Battle&,int);
+D int inv_debuff_value(Battle&,int);
+D int inv_debuff_value(Battle&,int,bool);
 #endif
 #ifdef NATIVE_HEROES
 enum { H_Neutralize=25,H_Survivor,H_Zap,H_Dualcast,H_FallingStar,H_Venerate,
@@ -206,7 +275,12 @@ D bool pool_ethereal(int);
 // Copy, move, exhaust, draw and reshuffle then preserve both independently.
 enum { DAGGER_HANDLES=1008, DAGGER_MAX=15, REPLAY_FIRST=736, REPLAY_FAMILIES=16, REPLAY_MAX=17 };
 // Route slots after the shared relic bitmap and before deck scratch.
-enum { PREPARED_HP=1274, PREPARED_ENC=1278, ATTACK_CLAIMED=1279 };
+// Distinguish powers that share a total in the damage/price fast paths.
+// These are combat-local and never part of the policy observation.
+enum { TEMP_LOSS=1208, COPIED_IMBALANCED=1239, TEMP_LOSS_HIGH=1256, TEMP_HOTFIX=1262, TEMP_SYNC,
+       TEMP_HYPERBEAM, TEMP_FLEX, TEMP_SPEED, TEMP_FRENZY, TEMP_TRINKET,
+       TEMP_ANTICIPATE, DAMPEN_ACTIVE, TORIC_TURNS, ATTACK_DEFERRED, TORIC_NEW,
+       PREPARED_HP=1274, PREPARED_ENC=1278, ATTACK_CLAIMED=1279 };
 static_assert(REPLAY_FIRST+REPLAY_FAMILIES*REPLAY_MAX==DAGGER_HANDLES);
 static_assert(DAGGER_HANDLES+DAGGER_MAX<=1023);
 static_assert(sizeof(card_index)/sizeof(CardMeta) <= REPLAY_FIRST);
@@ -235,7 +309,7 @@ D int type(int c) {
 #ifdef NATIVE_RUN
 // The parity bit represents upgrade one. Dingy Dagger levels above one
 // use the private counter byte. A second upgrade must never change model.
-D int dagger_level(int c) {return ((c-1)&1)+((unsigned(c)>>16)&255);}
+D int dagger_level(int c) {return (c&(1<<29)) && (c&1)?0:((c-1)&1)+((unsigned(c)>>16)&255);}
 D bool can_level(int c) {
     return (c&1) || (type(c)==N_DingyDagger && dagger_level(c)<256);
 }
@@ -247,6 +321,16 @@ D void level_up(int& c) {
 D int sort_key(int c) {
 #ifdef NATIVE_RUN
     int kind=(card_order[type(c)]*2+((c-1)&1))*65536;
+    if(type(c)==N_DingyDagger)
+        return kind+(((c>>16)&255)<<8)+(inv_sort_suffix(c)>>8);
+    return kind+inv_sort_suffix(c);
+#else
+    return c;
+#endif
+}
+D int public_sort_key(int c) {
+#ifdef NATIVE_RUN
+    int kind=(public_card_order[type(c)]*2+((c-1)&1))*65536;
     if(type(c)==N_DingyDagger)
         return kind+(((c>>16)&255)<<8)+(inv_sort_suffix(c)>>8);
     return kind+inv_sort_suffix(c);
@@ -475,29 +559,64 @@ struct Battle {
         return (*this)[1149]>0 || (inv && (*this)[913]==5 && inv[1024ULL*n]);
     }
 #endif
-    D int price(int c,bool hand_or_play=true) {
-        int raw=cost(type(c),upgraded(c),(*this)[ENERGY]);
+    D int local_price(int c) {
+        int t=type(c),raw=cost(t,upgraded(c),(*this)[ENERGY]);
 #ifdef NATIVE_RUN
-        if (type(c)==H_FranticEscape) raw+=(c>>16)&255;
-        if (type(c)==N_Modded) raw+=(c>>16)&255;
-        raw=ext_cost(*this,c,raw);
+        raw=inv_override(*this,c,raw);
+        if(t==H_FranticEscape || t==N_Modded) raw+=
+#ifdef NATIVE_NECRO
+            nc_enlightened(*this,c)?min((c>>16)&255,inv_ext_read(*this,c,0,255)):
+#endif
+            ((c>>16)&255);
+#ifdef NATIVE_EFFECTS
+        if(t==N_Stomp) raw-=positive((*this)[STATE_SIZE+160]-inv_ext_read(*this,c,0,255));
+#endif
+#ifdef NATIVE_ORBS
+        raw=orb_local_price(*this,c,raw);
+#endif
+#ifdef NATIVE_SPECIAL
+        raw=special_local_cost(*this,c,raw);
+#endif
+#ifdef NATIVE_NECRO
+        raw=necro_local_cost(*this,c,raw);
+#endif
 #ifdef NATIVE_SKILLS
         raw=skill_price(*this,c,raw);
 #endif
-#ifdef NATIVE_RED
-        raw=red_cost(*this,c,raw);
+#endif
+        return positive(raw);
+    }
+    D int price(int c,bool hand_or_play=true) {
+#ifdef NATIVE_RUN
+        int t=type(c);
+        if(card_index[t].cost==-2) {
+#ifdef NATIVE_INVENTORY
+            return inv_cost(*this,c,cost(t,upgraded(c),(*this)[ENERGY]),hand_or_play);
+#else
+            return cost(t,upgraded(c),(*this)[ENERGY]);
+#endif
+        }
+#endif
+        int raw=local_price(c);
+#ifdef NATIVE_RUN
+#ifdef NATIVE_INVENTORY
+        raw=inv_stage2(*this,c,raw);
+#endif
+        raw=ext_cost(*this,c,raw);
+#ifdef NATIVE_NECRO
+        raw=necro_cost(*this,c,raw,hand_or_play);
 #endif
 #ifdef NATIVE_SPECIAL
         raw=special_cost(*this,c,raw);
 #ifdef NATIVE_SPECIAL_CHOICES
-        if(hand_or_play && free_play() && card_index[type(c)].cost!=-2) return 0;
+        if(hand_or_play && free_play()) return 0;
 #endif
-#endif
-#ifdef NATIVE_NECRO
-        raw=necro_cost(*this,c,raw);
 #endif
 #ifdef NATIVE_EFFECTS
-        raw=effect_cost(*this,c,raw);
+        raw=effect_cost(*this,c,raw,hand_or_play);
+#endif
+#ifdef NATIVE_RED
+        if(hand_or_play)raw=red_cost(*this,c,raw);
 #endif
 #ifdef NATIVE_INVENTORY
         raw=inv_cost(*this,c,raw,hand_or_play);
@@ -540,6 +659,7 @@ struct Battle {
     }
     B_SLOW void draw(int count,bool hand_draw=false,bool resumed=false) {
         Battle& x=*this;
+        if (x[NO_DRAW]) return;
 #ifdef NATIVE_RUN
         if(!resumed && inv && hand_draw) {
             if(!x[HP] || dead())return;
@@ -550,8 +670,8 @@ struct Battle {
             if(!hand_draw && !inv[437ULL*n])return;
             if(hand_draw) count+=2;
         }
+        if(hand_draw && !resumed && x[TURN]==1)count=min(10,max(count,x[530]));
 #endif
-        if (x[NO_DRAW]) return;
 #ifdef NATIVE_FINAL
         if(x[1280]==N_Stratagem){x[1281]+=positive(count);return;}
 #endif
@@ -569,11 +689,12 @@ struct Battle {
             --x[ND];
 #ifdef NATIVE_RUN
             ++x[STATE_SIZE+189]; // C_EARLY, full combat draw count including pre-relic draws
+            if(!hand_draw) ++x[STATE_SIZE+164]; // C_EXTRA, live CountCardsDrawnOutsideHandDrawThisTurn
             if(type(c)==H_Void) x[ENERGY]=positive(x[ENERGY]-1);
 #ifdef NATIVE_INVENTORY
             count+=inv_drawn(x,c);
 #ifdef NATIVE_SKILLS
-            skill_drew(x,c);
+            skill_drew(x,c,hand_draw);
 #endif
 #ifdef NATIVE_NECRO
             count+=necro_drawn(x,c);
@@ -583,7 +704,7 @@ struct Battle {
 #endif
 #ifdef NATIVE_RED
             red_drawn(x,c);
-            if (x[800]) { x[800]=0; x[799]+=count; return; }
+            if (x[800]) { red_pause_draw(x,count,hand_draw); return; }
 #endif
 #endif
 #endif
@@ -636,12 +757,23 @@ struct Battle {
         }
         if(prepared) prepared[2]=niche;
         x[ND]=size;
+#ifdef NATIVE_NECRO
+        int shows=0;
+#endif
         for(int i=0;i<size;++i) {
             int offset=i;
 #ifdef NATIVE_RUN
             if(prepared && i>=32)offset+=1056;
 #endif
-            x[DRAW+i]=deck[u64(offset)*stride];
+            int c=deck[u64(offset)*stride];
+#ifdef NATIVE_NECRO
+            if(prepared && type(c)==N_ShowOff) {
+                if(++shows>REPLAY_MAX){x[X_CAPACITY]=60000+__LINE__;return;}
+                c=assign_handle(c,shows);
+                x.inv[u64(1097+shows)*n]=0;
+            }
+#endif
+            x[DRAW+i]=c;
         }
 #ifdef NATIVE_NECRO
         if(prepared && enc==E_ThievingHopperWeak) hopper_tag_deck(x);
@@ -687,7 +819,13 @@ struct Battle {
         Battle& x=*this;
         if (!x[e+LIFE] || !x[HP]) return;
 #ifdef NATIVE_FINAL
-        if(final_stun(x,e)) return;
+        if(final_stun(x,e)) {
+            x[e+SHIELD]=0;
+            x[e+POWER]+=x[e+KIND]==M_Byrdonis;
+            x[e+EXPOSED]=positive(x[e+EXPOSED]-1);
+            x[e+WEAK]=positive(x[e+WEAK]-1);
+            return;
+        }
 #endif
         x[e+SHIELD]=0;
 #ifdef NATIVE_INVENTORY
@@ -720,7 +858,7 @@ struct Battle {
             case CHOMP_MOVE: m=STOMP_MOVE; break;
             case STOMP_MOVE: m=x[e+KIND]==M_ShrinkerBeetle?CHOMP_MOVE:CRUSH_MOVE; break;
             case CLAW_MOVE: case RIP_AND_TEAR_MOVE: case ROAR_MOVE:
-                if (m==ROAR_MOVE) { x[VULN]=3; x[ROARED]=1; }
+                if (m==ROAR_MOVE) { x[VULN]+=3; x[ROARED]=1; }
 #ifdef NATIVE_INVENTORY
                 if(x.inv && inv_dies_before_intent(x,e==E1))break;
 #endif
@@ -744,35 +882,42 @@ struct Battle {
 #ifdef NATIVE_RUN
         for(int i=0;i<x[NH];++i) {
             int c=x[HAND+i];
-            if(ends_in_hand(type(c)) && !(effect_kw(c)&2)) x[DISCARD+x[NS]++]=c;
+            if((ends_in_hand(type(c)) || type(c)==Wither || type(c)==H_Burn ||
+                type(c)==H_Toxic || type(c)==H_Infection) && !(effect_kw(c)&2))
+                x[DISCARD+x[NS]++]=c;
         }
 #endif
         for (int i=0;i<x[NH];++i) {
             int c=x[HAND+i];
 #ifdef NATIVE_HEROES
             if(ends_in_hand(type(c)) && !(effect_kw(c)&2)) continue;
+            if(type(c)==Wither || type(c)==H_Burn || type(c)==H_Toxic || type(c)==H_Infection) {
+                int loss=type(c)==H_Burn?2:type(c)==H_Toxic?5:3;
+                int unblocked=positive(loss-x[BLOCK]);
+                x[BLOCK]=positive(x[BLOCK]-loss);
+                int prior=x[HP];
+                inv_self_loss(x,unblocked,true);
+                red_status_loss(x,prior);
+                if(pool_ethereal(c) || (effect_kw(c)&2)) x[EXHAUST+x[NX]++]=c;
+                continue;
+            }
             // Ethereal exhausts during the side-end hand effects, before Retain.
             if (pool_ethereal(c) || (effect_kw(c)&2) || type(c)==AscendersBane || type(c)==Dazed) { x[EXHAUST+x[NX]++]=c; continue; }
-            if (pool_retain(c) || (effect_kw(c)&4) || phantom_retain(x,c)) { x[HAND+retained++]=c; continue; }
             if(type(c)==H_Void || type(c)==H_Fear) {x[EXHAUST+x[NX]++]=c;continue;}
-            if(type(c)==H_Burn || type(c)==H_Toxic || type(c)==H_Infection) {
-                int loss=type(c)==H_Burn?2:type(c)==H_Toxic?5:3;
-                x[HP]=positive(x[HP]-positive(loss-x[BLOCK]));
-                x[BLOCK]=positive(x[BLOCK]-loss);
-            }
-#ifdef NATIVE_INVENTORY
-            if(type(c)!=AscendersBane && type(c)!=Dazed && inv_retain(x)) {x[HAND+retained++]=c; continue;}
-#endif
+            x[HAND+retained++]=c;continue;
 #endif
             if (type(c)==AscendersBane || type(c)==23) x[EXHAUST+x[NX]++]=c;
             else x[DISCARD+x[NS]++]=c;
         }
-        x[NH]=retained; x[NO_DRAW]=x[RINGING]=0;
+        x[NH]=retained; x[RINGING]=0;
 #ifdef NATIVE_SCHEDULER
         inv_end_exhausts(x,x[NX]-exhaustedBefore);
+        x[NO_DRAW]=0;
         if(x[HP] && !x.dead() && inv_extra_turn(x)) return;
         inv_begin_enemy_side(x);
         if(!x[HP] || x.dead())return;
+#else
+        x[NO_DRAW]=0;
 #endif
         // Incoming damage has already been computed with the current vulnerable duration.
         x[VULN]=positive(x[VULN]-1);
@@ -789,7 +934,14 @@ struct Battle {
 #else
         if (!x[BARRICADE]) x[BLOCK]=0;
 #endif
-        ++x[TURN]; x[ENERGY]=3; x[PLAYED]=0; x[STR]+=x[DEMON];
+#ifdef NATIVE_INVENTORY
+        ++x[TURN]; x[ENERGY]=inv_preserve_energy(x,3); x[PLAYED]=0;
+#else
+        ++x[TURN]; x[ENERGY]=3; x[PLAYED]=0;
+#endif
+#ifndef NATIVE_INVENTORY
+        x[STR]+=x[DEMON];
+#endif
 #ifdef NATIVE_ORBS
         orb_before_draw(x);
 #endif
@@ -815,16 +967,23 @@ struct Battle {
         if(x[e+KIND]==M_ShrinkerBeetle)x[SHRINK]=0;
         for(int i=1;i<11;++i)x[e+i]=0;
     }
-    B_SLOW void hit(int e,int base,int shrink,bool unpowered=false) {
+    // DamageResult.WasTargetKilled survives resurrection by AfterDeath.
+    B_SLOW bool hit(int e,int base,int shrink,bool unpowered=false) {
         Battle& x=*this;
-        if (!x[e+LIFE]) return;
+        if (!x[e+LIFE]) return false;
 #ifdef NATIVE_INVENTORY
         if(!unpowered) base=inv_damage(x,e,base);
+#ifdef NATIVE_SPECIAL
+        if(!unpowered) base+=special_aim_bonus(x);
+#endif
 #ifdef NATIVE_NECRO
         if(!unpowered) base=necro_attack(x,e,base);
 #endif
 #endif
         int slow = x[e+KIND]==M_BygoneEffigy ? x[PLAYED] : 0;
+#ifdef NATIVE_RUN
+        if(x[e+KIND]==M_BygoneEffigy)slow+=x[1214];
+#endif
 #ifdef NATIVE_FINAL
         // Slow responds to completed card plays. A suspended parent
         // remains in Play until all its selected children finish.
@@ -834,9 +993,9 @@ struct Battle {
 #ifdef NATIVE_SPECIAL
         if(x[ENCOUNTER]<9 && !unpowered)
 #ifdef NATIVE_RED
-            damage=special_damage(x,e,base+x[STR])*(x[e+EXPOSED]?red_vulnerable(x):100)*(shrink?7:10)*(10+slow)*(x[STATE_SIZE+6]?3:4)/40000;
+            damage=special_damage(x,e,base+x[STR],(long long)(x[e+EXPOSED]?red_vulnerable(x):100)*(shrink?7:10)*(10+slow)*(x[STATE_SIZE+6]?3:4),40000);
 #else
-            damage=special_damage(x,e,base+x[STR])*(x[e+EXPOSED]?3:2)*(shrink?7:10)*(10+slow)*(x[STATE_SIZE+6]?3:4)/800;
+            damage=special_damage(x,e,base+x[STR],(long long)(x[e+EXPOSED]?3:2)*(shrink?7:10)*(10+slow)*(x[STATE_SIZE+6]?3:4),800);
 #endif
 #endif
 #ifdef NATIVE_RUN
@@ -870,6 +1029,7 @@ struct Battle {
         x[e+LIFE]=positive(x[e+LIFE]-loss);
         bool fatal_hit=!x[e+LIFE];
 #ifdef NATIVE_NECRO
+        if(fatal_hit)necro_death(x);
         // AfterDamageGiven precedes a lethal target's death listeners
         // and the removal of its temporary debuffs.
         if(!unpowered)nc_osty_hit(x,e);
@@ -884,7 +1044,7 @@ struct Battle {
         }
 #ifdef NATIVE_INVENTORY
         if(broke_block && x[e+LIFE])inv_broke_block(x,e);
-        if(!unpowered) inv_got_hit(x,e,loss);
+        if(!unpowered) inv_got_hit(x,e,applied);
         if(fatal_hit) inv_on_death(x);
         // DamageResult.TotalDamage + OverkillDamage includes absorbed
         // block and the capped loss, even when the attack is lethal.
@@ -898,11 +1058,17 @@ struct Battle {
             clear_dead(e);
         } else if (loss && x[e+LIFE]<=x[e+PLOW]) {
             x[e+PLOW]=x[e+POWER]=0;
+#ifdef NATIVE_RUN
+            int slot=e==E0?0:e==E1?1:2+(e-(STATE_SIZE+96))/11;
+            if(x.inv) x.inv[u64(404+slot)*x.n]=0;
+            x[TEMP_LOSS+slot]=x[TEMP_LOSS_HIGH+slot]=0;
+#endif
             x[e+MOVE]=STUNNED;
             // A passive hit can break Plow after the last player decision,
             // with no intervening intent refresh before enemy_turn.
             x[e+DAMAGE]=x[e+HITS]=0;
         }
+        return fatal_hit;
     }
     D bool playable(int c) {
         Battle& x=*this;
@@ -919,7 +1085,13 @@ struct Battle {
         if(!effect_can(x,c)) return false;
 #endif
 #ifdef NATIVE_HEROES
-        if(type(c)>=76 && ((effect_kw(c)&16) || (!(c&(1<<28)) && !x.free_play() && x[STATE_SIZE+21]<card_index[type(c)].stars))) return false;
+        if(type(c)>=76 && ((effect_kw(c)&16) || (!(
+#ifdef NATIVE_INVENTORY
+            inv_star_free(c)
+#else
+            (c&(1<<28))
+#endif
+        ) && !x.free_play() && x[STATE_SIZE+21]<card_index[type(c)].stars))) return false;
         if(type(c)>=40 && type(c)<76 && !pool_can(x,c)) return false;
         if(type(c)>=25 && type(c)<40 && !hero_can(x,c)) return false;
 #endif
@@ -933,6 +1105,14 @@ struct Battle {
     B_SLOW void play(int slot,int e) {
         Battle& x=*this;
         int c=slot==10 && x.inv ? x.inv[447*x.n]:x[HAND+slot], t=type(c), u=upgraded(c);
+#ifdef NATIVE_INVENTORY
+        // A free execution is not a permanent price change on the instance.
+        int beforePayment=c;
+#ifdef NATIVE_EFFECTS
+        x[952]=(c&(1<<28))?2:0;
+#endif
+        if(slot==10)c|=1<<28;
+#endif
         int spend=price(c);
 #ifdef NATIVE_INVENTORY
         // Autoplay uses the in-flight slot. A Confused card keeps its
@@ -942,13 +1122,12 @@ struct Battle {
 #ifdef NATIVE_INVENTORY
         // Starter and common pool card handlers charge stars during resolution.
         // Keep their original free-play flag even after the card leaves hand.
-        int beforePayment=c;
-        int paidFlags=c&(1<<28);
-        if(t>=85 && !(c&(1<<28)) && !x.free_play()) x[STATE_SIZE+21]-=card_index[t].stars;
-        inv_before_card(x,c,e);
+        int paidFlags=inv_star_free(c)?(1<<28):0;
+        if(t>=85 && !inv_star_free(c) && !x.free_play() && t!=N_Stardust) x[STATE_SIZE+21]-=card_index[t].stars;
+        inv_before_card(x,c,e,beforePayment);
         c=inv_on_paid(x,c);
 #endif
-        x[ENERGY]-=spend;
+        if(!(slot==10 && (c&(1<<28)))) x[ENERGY]-=spend;
         if(slot!=10) {
             --x[NH];
             for (int i=slot;i<x[NH];++i) x[HAND+i]=x[HAND+i+1];
@@ -986,7 +1165,7 @@ struct Battle {
             case Thunderclap: dmg=4+3*u; vuln=1; aoe=true; break;
             case Whirlwind: dmg=5+3*u; repeats=spend; aoe=true;
 #ifdef NATIVE_INVENTORY
-                if(x.inv[432*x.n]&32) repeats+=2;
+                repeats+=inv_x_bonus(x);
 #endif
                 break;
             case Tremble: vuln=3+u; exhaust=true; break;
@@ -1002,6 +1181,9 @@ struct Battle {
                 repeats=x[NH]; exhaust=true; dmg=7+3*u;
                 for(int i=0;i<x[NH];++i) x[EXHAUST+x[NX]++]=x[HAND+i];
                 x[NH]=0;
+#ifdef NATIVE_INVENTORY
+                inv_fire_exhaust(x,repeats);
+#endif
                 break;
 #ifdef NATIVE_HEROES
             case H_Slimed: exhaust=true; extra=1; break;
@@ -1047,7 +1229,7 @@ struct Battle {
         // Mirage always issues GainBlock, even when no enemy has Poison.
         // Dexterity and other modifiers still apply to that zero base.
         if(block>0 || t==N_Mirage) block=skill_block(x,c,inv_block(x,c,block));
-        if (repeats>1 && (x.inv[435*x.n]&1) && card_kind(t)==1) ++repeats;
+        if (repeats>1 && (x.inv[435*x.n]&1) && played_kind(c)==1) ++repeats;
         if(t==N_Shiv) {
             dmg+=skill_shiv_bonus(x); aoe=!skill_targets_one(x,t);
             if(c&(1<<16)) weak=1;
@@ -1067,15 +1249,25 @@ struct Battle {
         x[HP]=positive(x[HP]-self);
 #endif
         if (x[HP]) {
-            if (dmg>=0) for (int i=0;i<repeats && !dead();++i) {
+#ifdef NATIVE_INVENTORY
+            if (!dead() && (dmg>=0 || t==N_PreciseCut || t==N_FlakCannon)) inv_claim_attack(x);
+#endif
+            if (dmg>=0
+#ifdef NATIVE_RUN
+                || t==N_PreciseCut
+#endif
+            ) for (int i=0;i<repeats && !dead();++i) {
                 int shrink=x[SHRINK];
 #ifdef NATIVE_RUN
                 if(aoe && x[ENCOUNTER]>=20) {
-                    int victims=0;
-                    for(int j=0;j<6;++j) if(ext_target(x,enemy_slot(j))) victims|=1<<j;
-                    while(victims) {
-                        int j=__ffs(victims)-1; victims&=victims-1;
-                        hit(enemy_slot(j),dmg,shrink);
+                    int victims=0,actors=x[STATE_SIZE+71];
+                    for(int j=0;j<actors;++j) {
+                        int k=fx_order(x,j,actors);
+                        if(ext_target(x,enemy_slot(k))) victims|=1<<k;
+                    }
+                    for(int j=0;j<actors && !dead();++j) {
+                        int k=fx_order(x,j,actors);
+                        if(victims&(1<<k)) hit(enemy_slot(k),dmg,shrink);
                     }
                     continue;
                 }
@@ -1086,62 +1278,116 @@ struct Battle {
                 }
             }
 #ifdef NATIVE_RUN
-            if(t==N_GoForTheEyes && ext_stunned_after_attack(x,e))weak=0;
-            if(x[ENCOUNTER]>=9) ext_debuff(x,e,vuln,weak);
-            else
-#endif
-            if (x[e+LIFE]) { x[e+EXPOSED]+=vuln; x[e+WEAK]+=weak; }
-#ifdef NATIVE_RUN
+            if(t==N_GoForTheEyes)weak=x[e+HITS] && !ext_stunned_after_attack(x,e)?1+u:0;
             if(aoe && x[ENCOUNTER]>=9) {
-                if(weak || vuln) for(int j=1;j<5;++j) {
-                    int slot=enemy_slot(j);
-                    if(ext_target(x,slot)) ext_debuff(x,slot,vuln,weak);
+                if(weak || vuln) {
+                    int actors=x[ENCOUNTER]>=20?x[STATE_SIZE+71]:2;
+                    for(int j=0;j<actors;++j) {
+                        int slot=enemy_slot(fx_order(x,j,actors));
+                        if(ext_target(x,slot)) ext_debuff(x,slot,vuln,weak);
+                    }
                 }
-            } else
-#endif
-            if (aoe && x[E1+LIFE]) {
-                x[E1+EXPOSED]+=vuln;
-#ifdef NATIVE_RUN
-                x[E1+WEAK]+=weak;
-#endif
+            } else {
+                ext_debuff(x,e,vuln,weak);
+                if (aoe && x[E1+LIFE]) ext_debuff(x,E1,vuln,weak);
             }
+#else
+            if (x[e+LIFE]) { x[e+EXPOSED]+=vuln; x[e+WEAK]+=weak; }
+            if (aoe && x[E1+LIFE]) x[E1+EXPOSED]+=vuln;
+#endif
+#ifdef NATIVE_RUN
+            if (extra && !dead()) draw(extra);
+#ifdef NATIVE_RED
+            if (t==BattleTrance) {
+                if (red_has_queued_draws(x)) red_queue_no_draw(x);
+#if defined(NATIVE_FINAL) && defined(NATIVE_EFFECTS)
+                else if (x[1280]==N_Stratagem) effect_defer_stratagem(x,true,false);
+#endif
+                else ++x[NO_DRAW];
+            }
+#else
+            if (t==BattleTrance) {
+#if defined(NATIVE_FINAL) && defined(NATIVE_EFFECTS)
+                if (x[1280]==N_Stratagem) effect_defer_stratagem(x,true,false);
+                else
+#endif
+                ++x[NO_DRAW];
+            }
+#endif
+#else
             if (extra && !dead()) draw(extra);
             if (t==BattleTrance) ++x[NO_DRAW];
+#endif
         }
 #ifdef NATIVE_ORBS
         if(t>=85 && orb_card(t)) orb_after(x,c,e);
 #endif
 #ifdef NATIVE_EFFECTS
-        if(t>=85 && !x.dead() && x[HP]) effect_after(x,c,e);
+        if(t>=85 && !x.dead()) effect_after(x,c,e);
         skill_after(x,c,e);
         skill_disposition(x,c);
-        if(t==N_Rampage) c+=65536;
+        if(t==N_Rampage) { int add=5+5*u; if(((c>>16)&255)+add>255) x[X_CAPACITY]=10000+__LINE__; else c+=add<<16; }
         if(t==N_Modded) {
             if(((c>>16)&255)==255)x[X_CAPACITY]=10000+__LINE__;
             else c+=65536;
         }
         if(t==N_GeneticAlgorithm) c+=65536*(3+u);
-        exhaust=effect_exhaust(x,c,exhaust) || (x.inv && (x.inv[417ULL*x.n]&2));
+        if(t==N_TheScythe) { int add=5+2*u; if(((c>>16)&255)+add>255) x[X_CAPACITY]=60000+__LINE__; else c+=add<<16; }
+        if(t==N_Bombardment) c|=1<<16;
+#ifdef NATIVE_RED
+        exhaust=exhaust || red_force_exhaust(x);
+#endif
+        exhaust=!power && (effect_exhaust(x,c,exhaust) || (x.inv && (x.inv[417ULL*x.n]&2)));
 #endif
 #ifdef NATIVE_ENCHANT
         c=inv_enchant_play(x,c);
         special_melody_draw(x);
         // AfterCardPlayed runs player hooks while the card is in Play.
         // A returned attack or a Game Piece draw precedes Withering Presence.
-        red_vicious_draw(x);
         red_juggle(x,c,beforePayment);
         inv_play_draws(x,c,power);
-        if(!x[STATE_SIZE+33] && t!=N_TheFool && t!=N_TheDevil)ext_wither_after_play(x);
+        if(!x[STATE_SIZE+33] && !x[STATE_SIZE+178] && t!=N_TheFool && t!=N_TheDevil)
+            ext_wither_after_play(x);
+#endif
+#ifdef NATIVE_INVENTORY
+        if (slot==10 && !(beforePayment&(1<<28))) c&=~(1<<28);
 #endif
         if (!x.inv || !x.inv[416*x.n]) {
           if (!pending_discard()) {
-            if (exhaust) x[EXHAUST+x[NX]++]=c;
-            else if (!power && !pending_discard()) x[DISCARD+x[NS]++]=c;
-          } else if(!x.inv || (!x[987] && !x[1024] && !x[1180] && !x[1280])) {
-            if(exhaust) x[EXHAUST+x[NX]++]=c;
+#ifdef NATIVE_ORBS
+            if(orb_feral_take(x,c)) ; else
+#endif
+            if (exhaust) { x[EXHAUST+x[NX]++]=c;
+#ifdef NATIVE_SPECIAL
+                sp_unlock_arrow(x,c);
+#endif
+            } else if (!power && !pending_discard()) { x[DISCARD+x[NS]++]=c;
+#ifdef NATIVE_SPECIAL
+                sp_unlock_arrow(x,c);
+#endif
+            }
+          } else if(!x.inv || (!x[STATE_SIZE+178] && !x[987] && !x[1024] && !x[1180] && !x[1280])) {
+            if(exhaust) { x[EXHAUST+x[NX]++]=c;
+#ifdef NATIVE_SPECIAL
+                sp_unlock_arrow(x,c);
+#endif
+            }
           }
         }
+#ifdef NATIVE_FINAL
+        if(x[1280]==N_Stratagem && !x[1286] && !power && !x[STATE_SIZE+178] && !x[STATE_SIZE+33] &&
+           !x[987] && !x[1024] && !x[1180] && (!x.inv || !x.inv[362*x.n])) {
+            x[1286]=c;
+#ifdef NATIVE_EFFECTS
+            if(exhaust) effect_defer_stratagem(x,false,true);
+#endif
+        }
+#endif
+#ifdef NATIVE_INVENTORY
+        inv_record_play_outcome(x);
+#else
         ++x[PLAYED];
+#endif
 #ifdef NATIVE_EFFECTS
         effect_finish(x,c,e);
 #endif

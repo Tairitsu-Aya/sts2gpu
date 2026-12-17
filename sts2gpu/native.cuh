@@ -87,17 +87,20 @@ struct Campaign {
         }
         r.commit_stream(R_NICHE,streams[2]);
         r[R_HP]=healed;
-        if(relic&2) b[BLOCK]+=10;
-        if(relic&4) ++b[STR];
-        if(relic&8) ++b[ENERGY];
+        b[BLOCK]+=10*inv_instances(r,R_ANCHOR);
+        b[STR]+=inv_instances(r,R_VAJRA);
+        b[ENERGY]+=inv_instances(r,R_LANTERN);
 #ifdef NATIVE_HEROES
         b[STATE_SIZE+32]=r[R_HERO];
         // AfterRoomEntered runs on the shuffled draw pile before Innate.
         if(inv_has(r,IR_Cracker)) inv_upgrade_two(r,&b,b[ND],0);
+        // Power Cell runs before innate and bottom-of-pile arrangement.
+        if(inv_has(r,IR_PowerCell))orb_power_cell(b,r);
         effect_enter(b);
         hero_enter(b);
 #endif
         inv_start(b,r);
+        inv_early_flowers(b,r);
         special_start(b);
 #ifdef NATIVE_NECRO
         necro_start(b);
@@ -107,13 +110,12 @@ struct Campaign {
 #endif
         if(r[R_ACT2_CHOSEN]==136)inv_hand(b,r,2*N_Luminesce+1);
         int ring=(b[H_ROLE]==1 && !r[319])?2:0;
-        b.draw(max(positive(b[C_LATE]-b[NH]),((relic&32)?7:5)+ring-((relic&(1<<25))?2:0)),true);
+        b.draw(5+2*inv_instances(r,R_BAG)+ring-((relic&(1<<25))?2:0),true);
         inv_opened(b,r);
         if(r[R_AUTO_SKILL] || r[R_WHISPER] || r[R_PARADOX]) {
             intents();
             ancient_start_actions(b,r);
         }
-        b[C_DRAWS]=r[I_DRAW_COUNT];
         r[R_HP]=b[HP];
     }
     __device__ __noinline__ void start(u64 seed,int level,int enc,const int *deck,int size,int hp,int role) {
@@ -174,6 +176,7 @@ struct Campaign {
         inv_load(r,deck+size);
         // Fixed for the lifetime of a campaign, including automatic resets.
         r[R_INTERACTIVE]=deck[size+14];
+        r[R_CIRCLET_EXTRA]=deck[size+15];
         r[N_STEPS]=r[N_FIGHTS]=0;
         // A new campaign may spend several selections outside combat.
         // Keep the diagnostic turn independent of memory reused by CUDA.
@@ -237,6 +240,7 @@ struct Campaign {
         r.step(action);
         if(r[R_PARASOL] && r[R_PHASE]==R_SHOP && !r[R_OUTCOME] && !inv_merchant_pending(r))
             r.parasol();
+        r.auto_pick();
         if(!r[R_OUTCOME] && !r[R_PHASE]) {
             // Reproducible independent encounter streams. Never consume a policy draw.
             u64 seed=r.rng[0]+0x9e3779b97f4a7c15ULL*(r[N_FIGHTS]+1);
@@ -267,6 +271,8 @@ struct Campaign {
             skill_end(b);
             }
             special_end(b);
+            // An end-of-turn autoplay can change Weak and the cached intent.
+            if(b[SX_SIMPLE] || b[RED_STAMPEDE])intents();
             if(b[SX_END_STAGE])return;
 #ifdef NATIVE_NECRO
             necro_end(b);
@@ -275,6 +281,7 @@ struct Campaign {
             // CombatEngine.DoTurnEndAsync runs hand effects after passive orbs.
             int end_hand=b[NH];
             if(b[HP] && !b.dead())effect_end(b);
+            if(b[HP] && b[NC_SELF_DOOM]>=b[HP]) { b[HP]=0;inv_rescue(b,r); }
 #ifdef NATIVE_HEROES
             hero_end(b);
             if (!b.dead() && b[HP])
@@ -325,7 +332,7 @@ struct Campaign {
             inv_play(b,r,a,enemy_slot(5));
         } else if(a==63) {
             int m=0;
-            for(int j=0;j<b[NH];++j) if (b.playable(b[HAND+j]) && skill_targets_one(b,type(b[HAND+j]))) m|=1<<j;
+            for(int j=0;j<b[NH];++j) if (b.playable(b[HAND+j]) && (type(b[HAND+j])==N_MadScience?((b[HAND+j]>>16)&15)<=3:skill_targets_one(b,type(b[HAND+j])))) m|=1<<j;
             b[STATE_SIZE+159]=m;
         } else if (inv_choice_mask(b,r)) inv_choice(b,r,a);
         else if (b[STATE_SIZE+33]) hero_select(b,a);
@@ -344,24 +351,55 @@ struct Campaign {
                 end_player_turn();
             }
         }
+        if(!b.pending_discard() && !r[I_PROMPT] && !b[S_HERMIT_DEFER] &&
+           !b[912] && !r[I_COPY] && r[I_AUTO_INDEX]>=r[I_AUTO_COUNT]) {
+            while(r[I_SKILL_PENDING]>0){--r[I_SKILL_PENDING];inv_skill_counters(b,r);}
+            while(r[I_TURN_FLAGS]&TF_SURV_MASK) inv_finish_deferred_play(b);
+        }
         if(resuming_end && b[SX_END_STAGE] && b[HP] && !b.dead() && !b.pending_discard() && !r[I_PROMPT]) {
             inv_resume(b,r);
             if(!b.dead() && b[HP] && !b.pending_discard() && !r[I_PROMPT])end_player_turn();
         }
-#ifdef NATIVE_HEROES
-        if (b[TURN]!=old_turn && b[HP] && !b.dead()) hero_start(b);
+        // BeforeSideTurnStart / AfterPlayerTurnStartEarly (HappyFlower, FakeHappyFlower)
+        // run when the turn advances, even if HandDraw (Stratagem/Hellraiser) pauses or ends combat.
+        if(b[TURN]!=old_turn && b[HP]) inv_early_flowers(b,r);
+        // HandDraw and any Hellraiser Strikes triggered by it complete
+        // before AfterPlayerTurnStart / AfterSideTurnStart (Demon Form).
+#ifdef NATIVE_RED
+        if(((b[C_DEFER_TURN]&32) || b[TURN]!=old_turn) && b[HP] && !b.dead() &&
+           !b.pending_discard() && !r[I_PROMPT] && !b[X_PENDING] && red_queued(b))
+            red_resume(b);
 #endif
-        if (b[TURN]!=old_turn && b[HP] && !b.dead()) { inv_turn(b,r); special_turn(b); effect_turn(b); }
-        if (b[TURN]!=old_turn && b[HP] && !b.dead()) skill_turn(b);
+#ifdef NATIVE_EFFECTS
+        bool hand_draw_paused = b.pending_discard() || r[I_PROMPT] || b[X_PENDING]
 #ifdef NATIVE_FINAL
-        if (b[TURN]!=old_turn && b[HP] && !b.dead()) final_turn(b);
+            || b[F_REMAIN]
+#endif
+#ifdef NATIVE_RED
+            || red_queued(b)
+#endif
+            ;
+        if(b[TURN]!=old_turn && b[HP] && !b.dead() && hand_draw_paused) b[C_DEFER_TURN]|=32;
+        bool run_turn_start = (b[TURN]!=old_turn && !(b[C_DEFER_TURN]&32)) ||
+            ((b[C_DEFER_TURN]&32) && b[HP] && !b.dead() && !hand_draw_paused);
+        if(run_turn_start) b[C_DEFER_TURN]&=~32;
+#else
+        bool run_turn_start = b[TURN]!=old_turn;
+#endif
+#ifdef NATIVE_HEROES
+        if (run_turn_start && b[HP] && !b.dead()) hero_start(b);
+#endif
+        if (run_turn_start && b[HP] && !b.dead()) { inv_turn(b,r); special_turn(b); effect_turn(b); }
+        if (run_turn_start && b[HP] && !b.dead()) skill_turn(b);
+#ifdef NATIVE_FINAL
+        if (run_turn_start && b[HP] && !b.dead()) final_turn(b);
         if(b[HP] && !b.dead() && !b.pending_discard())final_control(b);
 #endif
 #ifdef NATIVE_NECRO
-        if (b[TURN]!=old_turn && b[HP] && !b.dead()) necro_turn(b);
+        if (run_turn_start && b[HP] && !b.dead()) necro_turn(b);
 #endif
 #ifdef NATIVE_RED
-        if (b[TURN]!=old_turn && b[HP] && !b.dead()) {
+        if (run_turn_start && b[HP] && !b.dead()) {
             // Entropy pauses AfterPlayerTurnStart. Later damage hooks
             // cannot fire before its last mandatory choice.
             if(b[F_PICK]==N_Entropy && !(b[C_DEFER_TURN]&2))b[C_DEFER_TURN]|=1;
@@ -373,16 +411,43 @@ struct Campaign {
 #endif
         if(r[R_DEFER_CROSSBOW]==2 && !b[F_PICK] && b[HP] && !b.dead()) {
             r[R_DEFER_CROSSBOW]=0;
-            if(inv_generate(r,r[R_HERO],1,1,I_OPTIONS))inv_hand(b,r,generated_attack(b,r[I_OPTIONS]|I_TURN_FREE));
+            if(inv_generate(r,r[R_HERO],1,1,I_OPTIONS))inv_hand(b,r,generated_card(b,inv_turn_free(r[I_OPTIONS])));
         }
         if(!b[HP]) inv_rescue(b,r);
+#ifdef NATIVE_SKILLS
+        if(b[HP] && !b.dead()) skill_finish_hermit(b);
+#endif
         if(b[HP] && !b.dead()) inv_resume(b,r);
-        if(r[R_AUTO_SKILL] || r[R_WHISPER] || r[R_PARADOX])ancient_start_actions(b,r);
+        if(!b.pending_discard() && !r[I_PROMPT] && !b[S_HERMIT_DEFER] &&
+           !b[912] && !r[I_COPY] && r[I_AUTO_INDEX]>=r[I_AUTO_COUNT]) {
+            while(r[I_SKILL_PENDING]>0){--r[I_SKILL_PENDING];inv_skill_counters(b,r);}
+            while(r[I_TURN_FLAGS]&TF_SURV_MASK) inv_finish_deferred_play(b);
+        }
+#ifdef NATIVE_SKILLS
+        if(b[HP] && !b.dead()) {
+            skill_finish_hermit(b);
+            if(r[I_DELAYED] && b[HP] && !b.dead()) inv_resume(b,r);
+        }
+#endif
+        if(r[R_AUTO_SKILL] || r[R_WHISPER] || r[R_PARADOX]) { intents(); ancient_start_actions(b,r); }
 #ifdef NATIVE_SPECIAL_CHOICES
         if(b[HP] && !b.dead() && !b[1024]) special_control(b);
+        if(b[F_AFTER_DRAW] && !b[SX_PENDING] && !b[SX_DEFER_DRAW] && !b[F_PICK]) {
+            int count=b[F_AFTER_DRAW];b[F_AFTER_DRAW]=0;
+            f_offer(b,N_Entropy,0,0,count);
+        }
+        if((b[C_DEFER_TURN]&8) && !b[F_PICK] && !b[F_AFTER_DRAW]) {
+            b[C_DEFER_TURN]&=~8;
+            if(b[HP] && !b.dead())run_loop(b);
+        }
 #endif
 #ifdef NATIVE_RED
         if(b[HP] && !b.dead() && !b.pending_discard() && !b[X_PENDING] && !r[I_PROMPT]) red_resume(b);
+        if((b[C_DEFER_TURN]&16) && b[HP] && !b.dead() && !b.pending_discard() && !r[I_PROMPT] && !b[X_PENDING] &&
+           !b[F_AFTER_DRAW] && !b[912] && !r[I_COPY] && r[I_AUTO_INDEX]>=r[I_AUTO_COUNT] && !red_queued(b)) {
+            b[C_DEFER_TURN]&=~16;
+            if(b[DEMON]) inv_add_str(b,b[DEMON]);
+        }
 #endif
         if((b.dead() || !b[HP]) && (b[F_CATA] || b[F_FOOL] || b[F_DEPTH]))
             finish_terminal_selections(b);
@@ -393,7 +458,6 @@ struct Campaign {
         // control returns to the policy. Close an empty choice exactly once.
         if(b[C_PROMPT] && !effect_mask(b)){effect_close(b);red_finish_choice(b);}
         if(b[X_CHAINS])Extension{b}.sync_bound_hand();
-        b[C_EXTRA]=positive(r[I_DRAW_COUNT]-b[C_DRAWS]);
         r[R_HP]=b[HP];
         float reward=(b[HP]-hp)*.0125f + (before-life())*.003f;
         if(r[R_OUTCOME]) return reward;
@@ -452,11 +516,12 @@ struct Campaign {
             f[64+i*3]=c?(2*t+1+upgraded(c))/1500.f:0;
             // GetWithModifiers exposes canonical cost zero on X cards.
             // The actual expenditure still captures the player's energy.
-            int observed_cost=t==AscendersBane || t==Dazed || t==Wither ? -1 : b.price(c);
+            int observed_cost=c && card_index[t].cost==-1 ? -1 : b.price(c);
             if(c && b[NC_VEIL] && (effect_kw(c)&2)) observed_cost=0;
             if(observed_cost<0 && (b[NC_BORROW] || b.free_play()))
                 observed_cost=b.free_play()?0:positive(observed_cost+b[NC_BORROW]);
-            f[65+i*3]=c && card_index[t].cost!=-2 ? observed_cost/3.f:0;
+            f[65+i*3]=c && t==N_Cascade ? -1.f/3.f :
+                c && card_index[t].cost!=-2 ? observed_cost/3.f:0;
             f[66+i*3]=!c?0:defend?-1.f:attack?1.f:0.f;
         }
         f[94]=incoming/30.f;

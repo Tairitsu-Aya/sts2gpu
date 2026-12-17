@@ -393,11 +393,7 @@ D bool Route::event_eligible(int id,int trades,int potions) {
         case EV_WaterloggedScriptorium:return gold>=55;
         case EV_ColossalFlower:return hp>=19;
         case EV_WoodCarvings:
-            for(int j=0;j<r[R_SIZE];++j) {
-                int t=type(r[R_DECK+j]);
-                if(t==StrikeIronclad || t==DefendIronclad || t==Bash || (t>=25 && t<=33)) return true;
-            }
-            return false;
+            return bool(wood_targets());
         case EV_Amalgamator: {
             int strikes=0,defs=0;
             for(int j=0;j<r[R_SIZE];++j) {
@@ -496,7 +492,7 @@ ROUTE_FN void Route::later_ancient(Rng& g) {
             r[R_STOCK+2]=156+g.index(4); break;
         case 4: case 5: { // Nonupeipe, Tanx
             // Tanx adds TriBoomerang only with three Instinct-eligible attacks.
-            count=9+(id==4?targets(false).count()>=4:event_targets(20).count()>=3);
+            count=9+(id==4?event_targets(14).count()>=4:event_targets(20).count()>=3);
             for(int i=0;i<count;++i) r[R_SCRATCH+i]=(id==4?160:170)+i;
             route_shuffle(r,R_SCRATCH,count,g);
             for(int i=0;i<3;++i) r[R_STOCK+i]=r[R_SCRATCH+i];
@@ -545,7 +541,7 @@ ROUTE_FN void Route::extra_ancient(int id) {
                 enter_selection(R_REMOVE,R_MAP,min(5,n));return;
             }
             break;
-        case 153:enter_selection(R_REMOVE,R_MAP,4);return;
+        case 153:r[R_LATENT]=153;enter_selection(R_REMOVE,R_MAP,4);return;
         case 158:
             r[R_LATENT]=158;r[R_STREAM]=R_REWARDS;
             for(int j=0;j<5;++j)r[R_FAKE_RELICS+j]=relic();
@@ -582,7 +578,6 @@ ROUTE_FN void Route::extra_ancient(int id) {
         case 154: add(2*N_BrightestFlame+1); break;
         case 156: { // GoldenPathActMap. A single fixed column, all '?' are events.
             const int rooms[16]={5,1,5,4,5,4,1,3,1,3,1,2,6,4,6,4};
-            r[R_SPOILS]=0;
             for(int i=0;i<16;++i) {
                 r[R_TYPES+i]=rooms[i]<<9;
                 r[R_EDGES+i]=(i<15?2:0)<<9;
@@ -650,9 +645,11 @@ D void Route::event_enchant(int enchant,int count) {
     if(!targets){complete_room();return;}
     r[R_LATENT]=R_AFTER_ENCHANT;r[R_STAGE]=enchant;r[R_VALUE]=enchant;
     r[R_PHASE]=R_TRANSFORM;r[R_RETURN]=R_MAP;r[R_PICK_COUNT]=min(count,targets.count());
-    // SelectCardsAsync completes a mandatory singleton without asking
-    // for a decision. Apply Souls Power to the actual eligible card.
-    if(enchant==11 && count==1 && targets.count()==1)pick_card(targets.at(0)+1,R_TRANSFORM);
+    r[R_SKIPPED]=0;
+    // A mandatory selection covering the entire initial candidate set is
+    // resolved in deck order by CardSelectCmd, without a decision.
+    int n=targets.count();
+    if(n<=count)for(int i=0;i<n;++i)pick_card(targets.at(i)+1,R_TRANSFORM);
 }
 D u64 Route::event_mask() const {
     const Route& r=*this;
@@ -684,14 +681,20 @@ D u64 Route::event_mask() const {
         case EV_RanwidTheElder: case EV_RelicTrader: case EV_WuppyInTrouble:
         case EV_ColorfulPhilosophers: case EV_TeaMaster: return 7;
         case EV_TheFutureOfPotions: return (1ULL<<r[R_COUNT])-1;
-        case EV_ZenWeaver:return 1+(r[R_GOLD]>=125?2:0)+(r[R_GOLD]>=250?4:0);
-        case EV_WaterloggedScriptorium:return 1+(r[R_GOLD]>=55?2:0)+(r[R_GOLD]>=120?4:0);
+        case EV_ZenWeaver:{
+            int gold=r[R_MENU_GOLD]?r[R_MENU_GOLD]-1:r[R_GOLD];
+            return 1+(gold>=125?2:0)+(gold>=250?4:0);
+        }
+        case EV_WaterloggedScriptorium:return 1+(r[R_VALUE]>=55?2:0)+(r[R_VALUE]>=120?4:0);
         case EV_WaterfallOfObviousSecrets:return !r[R_STAGE]?1:r[R_GOLD]>=70?7:3;
         case EV_DenseVegetation:return r[R_STAGE]?1:3;
         case EV_PunchOff:case EV_RoundTeaParty:case EV_TheLanternKey:return r[R_STAGE]?1:3;
         case EV_MuseumOfTorture:return r[R_STAGE]<2?1:3;
         case EV_EndlessConveyor:return r[R_GOLD]>=40?3:2;
-        case EV_WelcomeToWongos:return 8|(r[R_GOLD]>=100?1:0)|(r[R_GOLD]>=200?2:0)|(r[R_GOLD]>=300?4:0);
+        case EV_WelcomeToWongos:{
+            int gold=r[R_MENU_GOLD]?r[R_MENU_GOLD]-1:r[R_GOLD];
+            return 8|(gold>=100?1:0)|(gold>=200?2:0)|(gold>=300?4:0);
+        }
         case EV_WoodCarvings:return event_targets(13)?7:5;
         case EV_Symbiote:return event_targets(6)?3:2;
         case EV_ShrineOfTheWarlord:return 7;
@@ -776,7 +779,7 @@ ROUTE_FN void Route::setup_extra(int id) {
             break;
         case EV_WelcomeToWongos:
             // Both Wongo offers pull from the front with the shop eligibility filter.
-            r[R_STOCK]=inv_relic_rarity(r,275,true,true);r[R_COUNT]=r[R_GOLD]>=200;break;
+            r[R_STOCK]=inv_relic_rarity(r,275,true,true);r[R_COUNT]=(r[R_MENU_GOLD]?r[R_MENU_GOLD]-1:r[R_GOLD])>=200;break;
         case EV_ColossalFlower:r[R_VALUE]=35;break;
         case EV_DenseVegetation:r[R_VALUE]=61+roll(39);break;
         case EV_LuminousChoir:r[R_VALUE]=149-roll(50);break;
@@ -797,7 +800,7 @@ ROUTE_FN void Route::setup_extra(int id) {
         case EV_TheFutureOfPotions:
             for(int j=0;j<slots();++j) if(r[inv_slot(j)]) {
                 int p=r[inv_slot(j)], i=r[R_COUNT]++;
-                int grade=p==42 || p==43?2:gpu_potion_grade[p];
+                int grade=p==42 || p==43 || p==64?2:gpu_potion_grade[p];
                 r[R_STOCK+i]=1+roll(grade?3:2);
                 if(i<3) r[R_STAGE_SLOT+i]=j;
             }
@@ -874,6 +877,7 @@ D DeckBits Route::removable() const {
     const Route& r=*this;
     if(r[R_LATENT]==144)return targets(true)&targets(false);
     DeckBits mask=targets(false);
+    if(r[R_LATENT]==R_AFTER_COOK)mask.clear(r[R_SELECTED]-1);
     if(r[R_EVENT]==EV_Amalgamator) {
         int t=r[R_STAGE]?DefendIronclad:StrikeIronclad;
         for(int j=0;j<r[R_SIZE];++j)
@@ -888,7 +892,7 @@ D void Route::complete_event() {
     if(r[R_LATENT]==R_AFTER_GUILTY) add(2*N_Guilty+1);
     if(r[R_LATENT]==R_AFTER_SPORE) add(2*N_SporeMind+1);
     if(r[R_LATENT]==R_AFTER_NORMALITY) add(2*N_Normality+1);
-    if(r[R_LATENT]==R_AFTER_GRAFTER) r[R_HP]-=10;
+    if(r[R_LATENT]==R_AFTER_GRAFTER) inv_event_damage(r,10);
     if(r[R_LATENT]==R_AFTER_ZEN) r[R_GOLD]-=r[R_VALUE];
     if(r[R_LATENT]==R_AFTER_AMALGAMATE)
         add(2*(r[R_STAGE]?N_UltimateDefend:N_UltimateStrike)+1);
@@ -1018,12 +1022,10 @@ ROUTE_FN void sphere_reveal(Route& r,int a) {
             } else {
                 if(r[R_HUNT]>=8){r.unsupported(7,9);return;}
                 int k=r[R_HUNT]++,start=R_HUNT_CARDS+3*k;
-                for(int p=0;p<3;++p) {
-                    int t=r.roll_card(r[R_HERO],item-4,0,start,p);
-                    if(t<0){r.unsupported(3,t);return;}
-                    float chance=card_grade(t)==2?0.f:(r[R_ACT]-1)*(r[R_ASC]>=7?.125f:.25f);
-                    r[start+p]=inv_augment(r,2*t+1+(float(r.uniform_stream(R_EVENT_RNG))<=chance),false);
-                }
+                r[R_HUNT_META]|=((item-4+1)&3)<<(2*k);
+                r.generate_pack(start,3,0,r[R_HERO],item-4,true,true,true,false,R_EVENT_RNG);
+                if(r[R_OUTCOME]) return;
+                r.finish_pack(start,3);
                 r[R_HUNT_MASK]|=1<<k;
             }
         }
@@ -1045,11 +1047,11 @@ ROUTE_FN void Route::extra_choice(int a) {
             if(!a){add(2*N_Decay+1);event_enchant(11);return;}
             obtain(214);break;
         case EV_StoneOfAllTime:
-            if(a){r[R_HP]-=6;if(r[R_HP]<=0)break;event_enchant(12);return;}
+            if(a){inv_event_damage(r,6);if(r[R_HP]<=0)break;event_enchant(12);return;}
             r[r[R_SELECTED]]=0;grow(10);roll(100);break;
         case EV_DollRoom:{
             if(!r[R_STAGE] && a) {
-                r[R_HP]-=a==1?5:15;if(r[R_HP]<=0)break;
+                inv_event_damage(r,a==1?5:15);if(r[R_HP]<=0)break;
                 r[R_STOCK]=-1;r[R_STOCK+1]=205;r[R_STOCK+2]=218;
                 Rng g;restore_stream(R_EVENT_RNG,g);
                 route_shuffle(r,R_STOCK,3,g);commit_stream(R_EVENT_RNG,g);
@@ -1064,7 +1066,7 @@ ROUTE_FN void Route::extra_choice(int a) {
             if(!a) {
                 const int items[]={204,-1,215,-2,223};
                 int item=items[roll(5)];
-                r[R_HP]-=8;
+                inv_event_damage(r,8);
                 if(item==-1)r[R_DREAM]=1+int(has(159));
                 else if(item==-2)r[R_MAW]=1;
                 else obtain(item);
@@ -1079,10 +1081,12 @@ ROUTE_FN void Route::extra_choice(int a) {
             if(a<2){r[R_GOLD]=a?0:r[R_GOLD]-88;obtain(a?202:203);}
             else {
                 int item=ancient_inventory(value);
-                r[R_HP]-=31;for(int j=0;j<3;++j)add(2*N_Guilty+1);
-                if(value==161 || value==164 || value==165){extra_ancient(value);return;}
+                inv_event_damage(r,31);for(int j=0;j<3;++j)add(2*N_Guilty+1);
+                if(value==161 || value==164 || value==165){r[R_THERMAE_RELIC]=value;extra_ancient(value);return;}
                 if(item<0 && value!=166 && value!=169){unsupported(4,value);return;}
-                if(value==166)add(2*N_Apotheosis+1);else if(value==169)bracelet();else obtain(item);
+                if(value==166){r[R_THERMAE_RELIC]=value;add(2*N_Apotheosis+1);}
+                else if(value==169){r[R_THERMAE_RELIC]=value;bracelet();}
+                else obtain(item);
             }
             break;
         case EV_TinkerTime:{
@@ -1118,6 +1122,7 @@ ROUTE_FN void Route::extra_choice(int a) {
             route_forced_fight(r,86);return;
         }
         case EV_TeaMaster:
+            obtain(191+a); // IsUsedUp does not remove the relic.
             if(!a){r[R_GOLD]-=50;++r[R_BONE_TEA];}
             else if(a==1){r[R_GOLD]-=150;r[R_EMBER_TEA]+=5;}
             else ++r[R_DISCOURTESY];
@@ -1132,7 +1137,7 @@ ROUTE_FN void Route::extra_choice(int a) {
             }
             break;
         case EV_RoundTeaParty:
-            if(r[R_STAGE]) {r[R_HP]-=11;obtain(relic());}
+            if(r[R_STAGE]) {inv_event_damage(r,11);obtain(relic());}
             else if(!a){r[R_POISON]=1;heal(r[R_MAXHP]);}
             else {r[R_STAGE]=r[R_VALUE]=1;return;}
             break;
@@ -1156,7 +1161,7 @@ ROUTE_FN void Route::extra_choice(int a) {
                 const int curses[]={N_Clumsy,N_Debt,N_Decay,N_Doubt,N_Guilty,N_Injury,N_Normality,N_Regret,N_Shame,N_Writhe};
                 obtain(value);add(2*curses[roll_stream(R_NONCOMBAT,10)]+1);break;
             }
-            r[R_MAXHP]=max(1,r[R_MAXHP]-10);r[R_HP]=min(r[R_HP],r[R_MAXHP]);break;
+            inv_lose_max_hp(r,10);break;
         case EV_ShrineOfTheWarlord:
             if(a==2){add(2*N_Clumsy+1);obtain(217);break;}
             add(2*(a?N_MightyShield:N_MightyWeapon)+1);break;
@@ -1180,7 +1185,7 @@ ROUTE_FN void Route::extra_choice(int a) {
             break;
         case EV_WelcomeToWongos:
             if(a==3){downgrade_random(1);break;}
-            if(a==2){r[R_GOLD]-=300;r[R_WONGO_TICKET]=5;r[R_WONGO_POINTS]=8;break;}
+            if(a==2){r[R_GOLD]-=300;r[R_WONGO_TICKET]=5;r[R_WONGO_POINTS]=8;route_record_reward_relic(r,5);break;}
             r[R_GOLD]-=100*(a+1);r[R_WONGO_POINTS]=a?16:32;
             obtain(a?r[R_STOCK]:inv_relic_rarity(r,175,true,true));break;
         case EV_EndlessConveyor:
@@ -1189,7 +1194,7 @@ ROUTE_FN void Route::extra_choice(int a) {
             if(value==1)grow(4);
             if(value==2)upgrade_random(1);
             if(value==3){r[R_LATENT]=R_AFTER_CONVEYOR;enter_selection(R_TRANSFORM);return;}
-            if(value==4){r[R_STREAM]=R_REWARDS;add(reward_card(6,roll_grade(0),0,true,false));}
+            if(value==4){r[R_STREAM]=R_REWARDS;r[R_STOCK]=inv_augment(r,reward_card(6,roll_grade(0),0,true,false,0,false),false,false);apply_late_card_modifiers(R_STOCK,1,false);add(r[R_STOCK]);}
             if(value==5){r[R_LATENT]=R_AFTER_CONVEYOR;r[R_RPOTION]=uniform_potion();r[R_VALUE]=0;r[R_PHASE]=R_REWARD;return;}
             if(value==6)heal(10);
             if(value==7)gain(75);
@@ -1215,7 +1220,7 @@ ROUTE_FN void Route::extra_choice(int a) {
         }
         case EV_BrainLeech:
             if(!a) { offer(5,0);arm_card_grid(5,1);return; }
-            r[R_HP]-=5;
+            inv_event_damage(r,5);
             if(r[R_HP]>0) { offer(3,0,6);r[R_PHASE]=R_REWARD;return; }
             break;
         case EV_Bugslayer:add(2*(a?N_Squash:N_Exterminate)+1);break;
@@ -1227,27 +1232,32 @@ ROUTE_FN void Route::extra_choice(int a) {
         case EV_ColossalFlower:
             if(!a) gain(value);
             else if(r[R_STAGE]<2) {
-                r[R_HP]-=5+r[R_STAGE]++;
+                inv_event_damage(r,5+r[R_STAGE]++);
                 r[R_VALUE]=r[R_STAGE]==1?75:135;
                 if(r[R_HP]>0) return;
-            } else { r[R_HP]-=7;obtain(220); }
+            } else { inv_event_damage(r,7);obtain(220); }
             break;
         case EV_DenseVegetation:
             if(r[R_STAGE]) { route_forced_fight(r,81);return; }
             if(a) {
                 heal(rest_amount());r[R_STAGE]=1;
-                if(r[R_DREAM]) {
-                    offer(3,R_MONSTER);r[R_STAGE]=2;r[R_VALUE]=0;r[R_PHASE]=R_REWARD;
+                if(has(R_STONE))grow(5);
+                if(r[R_DREAM] || has(159)) {
+                    r[R_STREAM]=R_REWARDS;
+                    if(r[R_DREAM]==1)offer(3,R_MONSTER);
+                    if(has(159)){r[R_RPOTION]=potion_drop();r[R_EXTRA_POTION]=potion_drop();}
+                    if(r[R_DREAM]==2)offer(3,R_MONSTER);
+                    r[R_STAGE]=2;r[R_VALUE]=0;r[R_PHASE]=R_REWARD;
                 }
                 return;
             }
-            r[R_HP]-=8;gain(value);break;
+            inv_event_damage(r,8);gain(value);break;
         case EV_DoorsOfLightAndDark:
             enter_selection(a?R_REMOVE:R_SMITH);return;
         case EV_DrowningBeacon:
             if(a) {
-                r[R_MAXHP]=max(1,r[R_MAXHP]-13);r[R_HP]=min(r[R_HP],r[R_MAXHP]);
-                r[R_FRESNEL]=1;break;
+                inv_lose_max_hp(r,13);
+                r[R_FRESNEL]=1|(r[R_GLITTER]?0:2);break;
             }
             r[R_RPOTION]=42;r[R_PHASE]=R_REWARD;return;
         case EV_FieldOfManSizedHoles:
@@ -1289,7 +1299,7 @@ ROUTE_FN void Route::extra_choice(int a) {
             r[R_LATENT]=R_AFTER_GRAFTER;enter_selection(R_SMITH);return;
         case EV_SunkenStatue:
             if(!a) { obtain(222);break; }
-            gain(value);r[R_HP]-=7;break;
+            gain(value);inv_event_damage(r,7);break;
         case EV_SunkenTreasury:
             gain(a?r[R_STOCK]:value);
             if(a) add(2*N_Greed+1);
@@ -1299,47 +1309,46 @@ ROUTE_FN void Route::extra_choice(int a) {
             enter_selection(R_TRANSFORM);return;
         case EV_TheFutureOfPotions: {
             int slot=inv_slot(r[R_STAGE_SLOT+a]),p=r[slot],kind=r[R_STOCK+a];
-            int grade=p==42 || p==43?2:gpu_potion_grade[p];
+            int grade=p==42 || p==43 || p==64?2:gpu_potion_grade[p];
             r[slot]=0; r[R_STREAM]=R_REWARDS;
-            for(int i=0;i<3;++i) {
-                int t=roll_card(hero,grade,kind,R_STOCK,i);
-                if(t<0) { unsupported(3,-1);return; }
-                // ForNonCombatWithUniformOdds disables the upgrade RNG roll.
-                r[R_STOCK+i]=2*t+2;
-            }
-            // Wing Charm is a late reward hook even on event rewards.
-            inv_wing_reward(r,3);
+            r[R_REROLL_KIND]=kind|8;
+            generate_pack(R_STOCK,3,0,hero,grade,true,false,false,false,R_REWARDS);
+            if(r[R_OUTCOME]) return;
+            finish_pack(R_STOCK,3);
+            for(int i=0;i<3;++i) if(can_level(r[R_STOCK+i])) level_up(r[R_STOCK+i]);
+            r[R_REROLL]=r[R_ACT2_CHOSEN]==135 && !(r[R_PACK_REROLL_USED]&1);
+            r[R_REROLL_SOURCE]=0;r[R_REROLL_ROLE]=hero;r[R_REROLL_RARITY]=grade;
             r[R_COUNT]=3;r[R_PHASE]=R_REWARD;return;
         }
         case EV_TheLegendsWereTrue:
             if(!a) { add(2*N_SpoilsMap+1);break; }
-            r[R_HP]-=8;r[R_RPOTION]=uniform_potion();r[R_PHASE]=R_REWARD;return;
+            inv_event_damage(r,8);if(!r[R_HP])break;r[R_RPOTION]=uniform_potion();r[R_PHASE]=R_REWARD;return;
         case EV_ThisOrThat:
             if(!a) { inv_event_damage(r,6);gain(value); }
             else { obtain(relic());add(2*N_Clumsy+1); }
             break;
         case EV_UnrestSite:
             if(!a) { heal(r[R_MAXHP]);add(2*N_PoorSleep+1); }
-            else { r[R_MAXHP]=max(1,r[R_MAXHP]-8);r[R_HP]=min(r[R_HP],r[R_MAXHP]);obtain(relic()); }
+            else { inv_lose_max_hp(r,8);obtain(relic()); }
             break;
         case EV_WaterfallOfObviousSecrets:
             if(!r[R_STAGE]) { r[R_STAGE]=1;r[R_VALUE]=70;return; }
             if(!a) add(2*N_DingyDagger+1);
             else if(a==1) { obtain(relic());add(2*N_Guilty+1);add(2*N_Guilty+1); }
-            else { r[R_GOLD]-=70;r[R_STREAM]=R_REWARDS;add(reward_card(hero,2,0,false,false)); }
+            else { r[R_GOLD]-=70;r[R_STREAM]=R_REWARDS;r[R_STOCK]=inv_augment(r,reward_card(hero,2,0,false,false,0,false),false,false);apply_late_card_modifiers(R_STOCK,1,false);add(r[R_STOCK]); }
             break;
         case EV_WaterloggedScriptorium:
             if(a) {r[R_GOLD]-=a==1?55:120;event_enchant(16,a);return;}
             grow(6);break;
         case EV_Wellspring:
             if(a) { r[R_LATENT]=R_AFTER_GUILTY;enter_selection(R_REMOVE);return; }
-            r[R_RPOTION]=uniform_potion();r[R_PHASE]=R_REWARD;return;
+            r[R_VALUE]=0;r[R_RPOTION]=uniform_potion();r[R_PHASE]=R_REWARD;return;
         case EV_WuppyInTrouble:
             if(a!=2) {
-                if(!a)add(2*N_Injury+1);else r[R_HP]-=r[R_HP]/20;
+                if(!a)add(2*N_Injury+1);else inv_event_damage(r,r[R_VALUE]);
                 r[R_MAX_WUPPY]=r[R_WUPPY]=a?30:60;break;
             }
-            r[R_RPOTION]=uniform_potion();r[R_PHASE]=R_REWARD;return;
+            r[R_VALUE]=0;r[R_RPOTION]=uniform_potion();r[R_PHASE]=R_REWARD;return;
         case EV_ZenWeaver:
             if(!a) { r[R_GOLD]-=25;add(2*N_Enlightenment+1);break; }
             r[R_VALUE]=125*a; r[R_LATENT]=R_AFTER_ZEN; enter_selection(R_REMOVE,R_MAP,a);return;

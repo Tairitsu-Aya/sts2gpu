@@ -34,7 +34,13 @@ D int hero_cost(int t,int u,int energy) {
 D bool hero_can(Battle& b,int c) {
     // Unleash, Dualcast and Foolish Shot are still playable with no pet,
     // orb or arrow respectively, but the corresponding effect does nothing.
-    return type(c)!=H_FallingStar || (c&(1<<28)) || b[H_STARS]>=2
+    return type(c)!=H_FallingStar ||
+#ifdef NATIVE_INVENTORY
+        inv_star_free(c)
+#else
+        (c&(1<<28))
+#endif
+        || b[H_STARS]>=2
 #ifdef NATIVE_SPECIAL_CHOICES
         || b.free_play()
 #endif
@@ -160,17 +166,28 @@ D void hero_discard_slot(Battle& b,int slot) {
     inv_discard(b);
 #endif
 }
-D void skill_finish_survivor(Battle& b);
 D void hero_select(Battle& b,int action) {
     // Survivor remains in flight until the selected card reaches discard.
     hero_discard_slot(b,action-1);
-    skill_finish_survivor(b);
     // Survivor's discard must finish before AfterCardPlayed generates Wither.
     ext_wither_after_play(b);
-    if(!inv_survivor_discard(b,b[H_DISCARD],true))
+    if(!inv_survivor_discard(b,b[H_DISCARD],true)) {
+#ifdef NATIVE_INVENTORY
+        if(!inv_is_delayed(b)) final_discard(b,inv_deferred_card(b,b[H_DISCARD]));
+        if(inv_finish_deferred_play(b)) {
+#ifdef NATIVE_EFFECTS
+            effect_finish_deferred(b,b[H_DISCARD]);
+#endif
+        }
+#else
         final_discard(b,inv_deferred_card(b,b[H_DISCARD]));
+#endif
+        if (b[ENCOUNTER]>=9) ext_after_card_played(b,b[H_DISCARD]);
+#ifdef NATIVE_INVENTORY
+        inv_try_top(b);
+#endif
+    }
     b[H_DISCARD]=b[H_PLAYED_BOUND]=0;
-    if (b[ENCOUNTER]>=9) Extension{b}.after_play();
 }
 
 D void hero_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
@@ -206,7 +223,13 @@ D void hero_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
 #endif
             break;
         case H_FallingStar:
-            if (!(c&(1<<28))
+            if (!(
+#ifdef NATIVE_INVENTORY
+                inv_star_free(c)
+#else
+                (c&(1<<28))
+#endif
+            )
 #ifdef NATIVE_SPECIAL_CHOICES
                 && !b.free_play()
 #endif
@@ -222,6 +245,9 @@ D void hero_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
                 int str=b[STR], player_weak=b[X_PLAYER_WEAK];
                 b[STR]=b[X_PLAYER_WEAK]=0;
                 b[H_OSTY_ATTACK]=1;
+#ifdef NATIVE_EFFECTS
+                b[952]|=4;
+#endif
                 b.hit(target,b[H_OSTY_HP]+6+3*u,0);
                 b[H_OSTY_ATTACK]=0;
                 b[STR]=str; b[X_PLAYER_WEAK]=player_weak;

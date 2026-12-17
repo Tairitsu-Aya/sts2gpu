@@ -1,13 +1,14 @@
 __device__ __noinline__ void ancient_start_actions(Battle& b,Route& r) {
     while(b[TURN]==1 && b[HP] && !b.dead() && !r[R_OUTCOME] && !r[I_PROMPT] &&
           !b.pending_discard() && !b[X_PENDING] && !b[C_PROMPT] && !b[S_SEL] &&
-          !b[SX_PENDING] && !b[F_PICK] && !b[1148]) {
+          !b[SX_PENDING] && !b[F_PICK] && !b[1148] && !b[F_AFTER_DRAW] && !r[R_DEFER_CROSSBOW]) {
         if(r[R_AUTO_SKILL]) {
             r[I_AUTO_INDEX]=0;r[I_AUTO_COUNT]=1;r[I_AUTO]=r[R_AUTO_SKILL];
             r[R_AUTO_SKILL]=0;inv_resume(b,r);
             continue;
         }
         if(r[R_WHISPER]>0) {
+            if((r[R_ACT2_CHOSEN]==200 || r[R_ACT3_CHOSEN]==200) && b[PLAYED]>=6){r[R_WHISPER]=0;break;}
             int slot=0;
             for(;slot<b[NH] && !b.playable(b[HAND+slot]);++slot){}
             if(slot==b[NH]){r[R_WHISPER]=0;break;}
@@ -34,7 +35,11 @@ __device__ __noinline__ void ancient_start_actions(Battle& b,Route& r) {
                     else effect_close(b);
                     red_finish_choice(b);
                 } else if(b[H_DISCARD] && b[NH])hero_select(b,1);
-                else break;
+                else if(r[I_PROMPT]==I_HOLOGRAM || r[I_PROMPT]==I_SCAVENGE) {
+                    u64 mask=inv_choice_mask(b,r);
+                    if(mask&~1ULL) inv_choice(b,r,first(mask));
+                    else { r[I_PROMPT]=0; break; }
+                } else break;
                 inv_resume(b,r);
             }
             continue;
@@ -64,23 +69,28 @@ __device__ __noinline__ void Route::parasol() {
             if(r[R_PHASE]!=R_SHOP || inv_merchant_pending(r))return;
         }
     }
-    r[R_PAID_COST]=0;
-    if(removable() && r[R_SIZE]>1)enter_selection(R_REMOVE,R_SHOP);
+    if(removable() && r[R_PAID_COST])enter_selection(R_REMOVE,R_SHOP);
     else r[R_PARASOL]=0;
 }
 D void Route::remove_wax(int id) {
-    (*this)[inv_word(id)]&=~(1u<<(id&31));
+    // PotionBelt expands slots on acquisition. Melting only disables hooks.
+    if(id==IR_Belt)melted_belt()=1;
+    unsigned bit=1u<<(id&31);
+    if(second_word(id)&bit) second_word(id)&=~bit;
+    else (*this)[inv_word(id)]&=~bit;
+    if(id>=0 && id<256) (*this)[R_MELTED_WAX+id/32]|=int(bit);
 }
 __device__ __noinline__ void Route::sea_glass() {
     Route& r=*this;r[R_STREAM]=R_REWARDS;
     for(int j=0;j<15;++j) {
         int t=roll_card(r[R_SEA_ROLE],j/5,0,R_ORO_CARDS,j);
         if(t<0){unsupported(3,t);return;}
-        r[R_ORO_CARDS+j]=2*t+1;
+        r[R_ORO_CARDS+j]=inv_augment(r,2*t+1,false,false);
+        if(j%5==4) apply_late_card_modifiers(R_ORO_CARDS+j-4,5,false);
     }
     r[R_LATENT]=133;r[R_PHASE]=R_PICK;r[R_PICK_COUNT]=15;
 }
-__device__ __noinline__ void Route::prism_offer(int count,int room,int grade,int dest) {
+__device__ __noinline__ void Route::prism_offer(int count,int room,int grade,int dest,bool from_victory,bool allow_upgrade_roll) {
     Route& r=*this;
     for(int i=0;i<count;++i) {
         int g=grade<0?roll_grade(room):grade,options=0;
@@ -103,10 +113,10 @@ __device__ __noinline__ void Route::prism_offer(int count,int room,int grade,int
         }
         if(t<0){unsupported(3,t);return;}
         float chance=g==2?0.f:(r[R_ACT]-1)*(r[R_ASC]>=7?.125f:.25f);
-        int c=2*t+1+(upgrade_roll(room) && float(uniform_stream(R_REWARDS))<=chance);
-        r[dest+i]=inv_augment(r,c,room>=R_MONSTER && room<=R_BOSS);
+        int c=2*t+1+(allow_upgrade_roll && float(uniform_stream(r[R_STREAM]))<=chance);
+        r[dest+i]=inv_augment(r,c,from_victory,false);
     }
-    if(dest==R_STOCK){r[R_COUNT]=count;inv_card_rewards(r,count);}
+    if(dest==R_STOCK)r[R_COUNT]=count;
 }
 __device__ __noinline__ void Route::mark_fur() {
     Route& r=*this;
@@ -170,9 +180,13 @@ __device__ __noinline__ void Route::neow_bonus(int id) {
             Rng parent;restore_stream(R_NONCOMBAT,parent);
             route_shuffle(r,R_SCRATCH,count,parent);commit_stream(R_NONCOMBAT,parent);
             r[R_STREAM]=R_REWARDS;
-            for(int i=0;i<3;++i)
-                r[R_STOCK+i]=reward_card(r[R_SCRATCH+i],roll_grade(R_MONSTER,true),0);
-            inv_card_rewards(r,3);
+            for(int i=0;i<3;++i) {
+                int c=reward_card(r[R_SCRATCH+i],roll_grade(R_MONSTER,true),i,false,true,0,false);
+                if(!c) return;
+                r[R_STOCK+i]=inv_augment(r,c,false,false);
+                apply_late_card_modifiers(R_STOCK+i,1,false);
+            }
+            finish_pack(R_STOCK,3);
             if(!group)for(int i=0;i<3;++i)r[R_EXTRA_CARDS+i]=r[R_STOCK+i];
         }
         r[R_COUNT]=3;r[R_QUEUED_CARDS]=1;r[R_PHASE]=R_REWARD;return;

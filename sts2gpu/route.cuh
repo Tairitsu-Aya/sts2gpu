@@ -18,7 +18,7 @@ enum R_Field {
     R_ANCIENT_ID, R_BOSS_ID, R_BOSS2_ID, R_RNG=512, R_ROSTER=640,
     R_CHILD_ORDER=750, R_EVENT_ORDER=780, R_VISITED=878,
     R_BOOTS_USED=880, R_FISH_COUNT, R_CRUCIBLE_COUNT, R_CHEST_COUNT, R_LAVA_GIFT,
-    R_ACT2_CHOSEN,R_ACT3_CHOSEN,R_LATENT,R_COST2,R_PREV_ROLE,R_BUNDLES,
+    R_ACT2_CHOSEN,R_ACT3_CHOSEN,R_LATENT,R_COST2,R_PREV_ROLE,R_BUNDLES,R_REWARD_RELIC_ORDER,
     R_COLOR=892, R_COLOR_PRICE=894,R_EXTRA_POTION=896,R_STAGE_SLOT=897,
     R_RECOVERED_CARD=901,R_BONUS_GOLD,R_CANDY_SEEN,R_BONE_TEA,R_EMBER_TEA,
     R_DISCOURTESY,R_PAEL_BLOOD,R_COCOA,R_PAEL_FLESH,
@@ -30,17 +30,21 @@ enum R_Field {
     R_WONGO_TICKET,R_FRESNEL,R_SPHERE_BATCHES,R_SPHERE_COUNT,R_SPHERE_FAILED,
     R_WUPPY,R_MAX_WUPPY,
     R_EXTRA_CARDS=950,R_BACKUP=955,R_HUNT_CARDS=970,R_FAKE_RELICS=994,
-    R_SPHERE_REVEALS=265,R_BING=1004,R_DREAM,R_MAW,
+    R_SPHERE_REVEALS=265,R_BING=1004,R_DREAM,R_MAW,R_MELTED_WAX,R_THERMAE_RELIC=1015,
+    R_PACK_REROLL_USED=1020,R_PACK_ALT_MENU,R_REROLL_KIND,R_HUNT_META,
     R_SCARF=1024,R_GLITTER,R_FUR_ACT,R_FUR_COORDS,R_FUR_ACTIVE=1031,
     R_LEGION,R_LEGION_TRIGGER,R_SEA_ROLE,R_ORO_CARDS,R_ORO_INDEX=1050,
     R_TOOTH_COUNT,R_TOOTH_CARDS,R_TOY_COUNT=1057,R_TOYS,R_MELT=1063,
     R_REROLL,R_REROLL_SOURCE,R_REROLL_ROLE,R_REROLL_RARITY,R_REROLL_USED,
     R_MAULED,R_MAULED_HI,R_MUSIC,R_WHISPER,R_AUTO_SKILL,R_PARADOX,R_FIDDLE,
     R_PARASOL,R_PARASOL_INDEX,R_PARADOX_CHOICES,
-    R_DECK_PAGE=1248,R_MAUL_EXT,R_BRIDGE_SKIP=1253,R_RETURNED_GOLD=1258,
-    R_SHARED_SEEDS=1260,R_SHARED_REMOVED=1266,R_DECK_WORK=1280,
+    R_DECK_PAGE=1248,R_MAUL_EXT,R_BRIDGE_SKIP=1253,R_RETURNED_GOLD=1258,R_CIRCLET_EXTRA=1259,
+    R_MENU_GOLD=1086,R_CAMP_OPTIONS=1087,R_SHARED_SEEDS=1260,R_SHARED_REMOVED=1266,R_DECK_WORK=1280,
     R_TRADE_COUNT=1440,R_TRADE_ORDER=1441,R_CURSE_TICK=1477,R_DEFER_CROSSBOW,R_INTERACTIVE
 };
+static_assert(R_REWARD_RELIC_ORDER==891 && R_COLOR==892,"reward relic order slot");
+static_assert(R_MELTED_WAX==1007 && R_THERMAE_RELIC==1015,"melted wax / thermae slots");
+static_assert(R_PACK_REROLL_USED==1020 && R_PACK_ALT_MENU==1021 && R_REROLL_KIND==1022 && R_HUNT_META==1023 && R_SCARF==1024,"pack alt slots");
 enum R_Continuation {
     R_AFTER_GUILTY=250,R_AFTER_NORMALITY,R_AFTER_SPORE,R_AFTER_GRAFTER,R_AFTER_ZEN,R_AFTER_AMALGAMATE,
     R_AFTER_COOK,R_AFTER_CONVEYOR,R_AFTER_WOOD,R_AFTER_ENCHANT
@@ -128,6 +132,8 @@ struct Route;
 #ifdef NATIVE_INVENTORY
 D bool inv_has(const Route&,int);
 D void inv_event_damage(Route&,int);
+D void inv_event_lose_hp(Route&,int);
+D void inv_lose_max_hp(Route&,int);
 D void inv_obtain(Route&,int);
 D int inv_tradable(Route&);
 D void inv_trade_away(Route&,int);
@@ -137,7 +143,7 @@ D int inv_relic_rarity(Route&,int,bool,bool fromFront=false);
 D void inv_room(Route&,int);
 D void inv_add(Route&,int);
 D void inv_gold(Route&,int);
-D int inv_augment(Route&,int,bool);
+D int inv_augment(Route&,int,bool,bool apply_fresnel=true);
 D int inv_potion(Route&,bool);
 D int inv_shop_price(Route&,int);
 D int inv_relic_price(Route&,int);
@@ -153,9 +159,11 @@ D void inv_strategic_use(Route&,int);
 D u64 inv_merchant_menu(const Route&);
 D bool inv_merchant_pending(const Route&);
 D void inv_merchant_step(Route&,int);
-D void inv_card_rewards(Route&,int);
-D void inv_wing_reward(Route&,int);
+D void inv_card_rewards(Route&,int,int base=R_STOCK);
+D void inv_wing_reward(Route&,int,int base=R_STOCK);
 #endif
+D void route_record_reward_relic(Route&,int);
+D int route_fresnel(const Route&,int);
 D bool route_gains_block(int c) {
     switch(type(c)) {
         case N_Armaments:case N_Backflip:case N_BloodWall:case N_Blur:
@@ -178,6 +186,8 @@ D bool route_gains_block(int c) {
         case N_Stack:case N_Survivor:case N_Taunt:case N_Temperance:
         case N_ToricToughness:case N_TrueGrit:case N_Undeath:case N_Untouchable:
         case N_WahCho:case N_WahChoKi:case N_WhistlingArrows:
+        case N_Bulwark:case N_CloakOfStars:case N_Finesse:case N_GatherLight:
+        case N_Patter:case N_Reflect:case N_TheGambit:case N_UltimateDefend:
             return true;
         case N_MadScience:return ((c>>16)&15)>=4 && ((c>>16)&15)<=6;
         default:return false;
@@ -192,6 +202,14 @@ struct Route {
     D int& operator[](int k) const {
         return s[u64(unsigned(k-R_DECK)<32 ? 32+k-R_DECK:k)*n];
     }
+    // The first 32 logical deck rows are stored at 32..63. Physical
+    // 1088..1095 are therefore free even with a full 159-card deck.
+    // One configured copy can coexist with the sole draw from the bag.
+    D int& second_word(int id) const { return s[u64(R_DECK+id/32)*n]; }
+    // More unused physical rows under the remapped deck prefix. These
+    // cannot alias PREPARED_HP at 1274 or the persistent deck itself.
+    D int& melted_belt() const {return s[u64(R_DECK+8)*n];}
+    D int& show_pending(int h) const {return s[u64(R_DECK+9+h)*n];}
     D bool has(int id) const {
 #ifdef NATIVE_INVENTORY
         return inv_has(*this,id);
@@ -223,7 +241,7 @@ struct Route {
         return ((c>>11)&15)==((t==StrikeIronclad || t==DefendIronclad)?11:7);
     }
     R_SLOW void parasol();
-    R_SLOW void prism_offer(int count,int room,int grade,int dest=R_STOCK);
+    R_SLOW void prism_offer(int count,int room,int grade,int dest=R_STOCK,bool from_victory=false,bool allow_upgrade_roll=true);
     D int find_card(int t) const {
         for(int j=0;j<(*this)[R_SIZE];++j) if(type((*this)[R_DECK+j])==t) return R_DECK+j;
         return 0;
@@ -268,7 +286,7 @@ struct Route {
 #endif
     }
     D int free_slot() const {
-        if((*this)[R_ACT2_CHOSEN]==198) return -1;
+        if((*this)[R_ACT2_CHOSEN]==198 || (*this)[R_ACT3_CHOSEN]==198) return -1;
         for(int i=0; i<slots(); ++i) if(!(*this)[inv_slot(i)]) return inv_slot(i);
         return -1;
     }
@@ -469,12 +487,11 @@ struct Route {
     // Stable sampling without replacement. The compiler provides one table
     // per (character, rarity, kind). Excluding offers before the one RNG draw
     // preserves the reference's draw count even for repeated card rarities.
-    R_SLOW int roll_card(int role,int grade,int kind,int offset,int used,int ban=-1) {
+    R_SLOW int roll_card(int role,int grade,int kind,int offset,int used,int ban=-1,bool allow_rug=false) {
         Route& r=*this;
         int k=16*role+4*(grade+1)+max(0,kind);
         int lo=pool_boundary[k], hi=pool_boundary[k+1];
-        bool rug=role<6 && has(168) && r[R_STREAM]==R_REWARDS && r[R_PHASE]!=R_ANCIENT &&
-            r[R_EVENT]!=16 && r[R_EVENT]!=46;
+        bool rug=allow_rug && role<6 && has(168);
         int extra=96+4*(grade+1)+max(0,kind);
         int end=hi+(rug?pool_boundary[extra+1]-pool_boundary[extra]:0);
         int count=end-lo;
@@ -515,14 +532,14 @@ struct Route {
         if(!shop && room && !fixed) r[R_RARE]=grade==2?-500:min(4000,r[R_RARE]+(scarce?50:100));
         return grade;
     }
-    D int reward_card(int role,int grade,int i,bool allowRarityFallback=false,bool upgrade=true) {
+    D int reward_card(int role,int grade,int i,bool allowRarityFallback=false,bool upgrade=true,int kind=0,bool allow_rug=false) {
         Route& r=*this;
 #ifndef NATIVE_STRICT
         allowRarityFallback=true;
 #endif
-        int t=roll_card(role,grade,0,R_STOCK,i);
+        int t=roll_card(role,grade,kind,R_STOCK,i,-1,allow_rug);
         if(allowRarityFallback && t<0 && grade>=0) {
-            for(int j=1;j<=2 && t<0;++j) t=roll_card(role,(grade+j)%3,0,R_STOCK,i);
+            for(int j=1;j<=2 && t<0;++j) t=roll_card(role,(grade+j)%3,kind,R_STOCK,i,-1,allow_rug);
         }
         if(t<0) { unsupported(3,-1);return 0; }
         bool plus=false;
@@ -540,25 +557,92 @@ struct Route {
         return room!=0 || !(id==13 || id==34 || id==53 ||
             (*this)[R_BUNDLE_STAGE] || (*this)[R_LATENT]==R_HEFTY);
     }
+    D void apply_glam(int base,int count) {
+        Route& r=*this;
+        for(int i=0;i<count;++i) {
+            int& c=r[base+i], kind=played_kind(c);
+            if(c && kind>=1 && kind<=3 && !(c&0xf800) && !(unsigned(c)>>31))
+                c|=(kind==3?8:10)<<11;
+        }
+    }
+    D void apply_late_card_modifiers(int base,int count,bool is_card_reward) {
+        Route& r=*this;
+        if(is_card_reward && has(R_SILKEN) && !r[R_TRESS_USED]) {
+            apply_glam(base,count);
+            r[R_TRESS_USED]=1;
+        }
+        if(r[R_FRESNEL]&2) {
+            for(int i=0;i<count;++i) r[base+i]=route_fresnel(r,r[base+i]);
+            if(r[R_GLITTER]) apply_glam(base,count);
+        } else {
+            if(r[R_GLITTER]) apply_glam(base,count);
+            if(r[R_FRESNEL]) for(int i=0;i<count;++i) r[base+i]=route_fresnel(r,r[base+i]);
+        }
+        inv_wing_reward(r,count,base);
+    }
+    D void finish_pack(int base,int count) {
+        Route& r=*this;
+        if(has(R_CRUCIBLE) && r[R_CRUCIBLE_COUNT]<3) {
+            for(int i=0;i<count;++i)if(can_level(r[base+i]))level_up(r[base+i]);
+            ++r[R_CRUCIBLE_COUNT];
+        }
+        apply_late_card_modifiers(base,count,true);
+    }
+    R_SLOW void generate_pack(int base,int count,int room,int role,int grade,
+                              bool is_card_reward,bool allow_pool_mods,
+                              bool allow_upgrade_roll,bool from_victory,int rng_stream) {
+        Route& r=*this;
+        int prev_stream=r[R_STREAM];
+        r[R_STREAM]=rng_stream;
+        bool use_prism=allow_pool_mods && is_card_reward && r[R_ACT2_CHOSEN]==132 && role<6 && r[R_EVENT]!=16;
+        if(use_prism) prism_offer(count,room,grade,base,from_victory,allow_upgrade_roll);
+        else {
+            bool allow_fallback=!room && grade<0;
+#ifndef NATIVE_STRICT
+            allow_fallback=true;
+#endif
+            int kind=(base==R_STOCK && (r[R_REROLL_KIND]&8))?(r[R_REROLL_KIND]&7):0;
+            bool allow_rug=allow_pool_mods && is_card_reward && !kind;
+            for(int i=0;i<count;++i) {
+                int g=grade<0?roll_grade(room):grade;
+                int t=roll_card(role,g,kind,base,i,-1,allow_rug);
+                if(allow_fallback && t<0 && g>=0) {
+                    for(int j=1;j<=2 && t<0;++j) t=roll_card(role,(g+j)%3,kind,base,i,-1,allow_rug);
+                }
+                if(t<0) { unsupported(3,-1); r[R_STREAM]=prev_stream; return; }
+                bool plus=false;
+                if(allow_upgrade_roll) {
+                    float odds=card_grade(t)==2?0.f:(r[R_ACT]-1)*(r[R_ASC]>=7?.125f:.25f);
+                    plus=float(uniform_stream(r[R_STREAM]))<=odds;
+                }
+                r[base+i]=inv_augment(r,2*t+1+plus,from_victory,false);
+            }
+        }
+        r[R_STREAM]=prev_stream;
+    }
     R_SLOW void offer(int count,int room=R_MONSTER,int role=-1,int grade=-1) {
         Route& r=*this;
         r[R_STREAM]=R_REWARDS;
         int who=role<0?r[R_HERO]:role;
-        bool is_card_reward=r[R_LATENT]!=R_HEFTY && r[R_LATENT]!=R_LEAD && !(room==0 && r[R_EVENT]==34);
+        // Brain Leech's five direct choices are not a CardReward. Its
+        // alternative colorless reward still passes through the late hooks.
+        bool is_card_reward=r[R_LATENT]!=R_HEFTY && r[R_LATENT]!=R_LEAD &&
+            !(room==0 && (r[R_EVENT]==34 || (r[R_EVENT]==13 && count==5)));
         r[R_REROLL_SOURCE]=room;r[R_REROLL_ROLE]=who;r[R_REROLL_RARITY]=grade;
-        r[R_REROLL]=r[R_ACT2_CHOSEN]==135 && !r[R_REROLL_USED];
-        if(is_card_reward && r[R_ACT2_CHOSEN]==132 && who<6 && r[R_EVENT]!=16) {prism_offer(count,room,grade);return;}
-        for(int i=0;i<count;++i) {
-            int c=reward_card(who,grade<0?roll_grade(room):grade,i,!room && grade<0,upgrade_roll(room));
-            if(!c) return;
-            if(is_card_reward && has(R_CRUCIBLE) && r[R_CRUCIBLE_COUNT]<3) c+=!upgraded(c);
-            r[R_STOCK+i]=inv_augment(r,c,room==R_MONSTER || room==R_ELITE || room==R_BOSS);
-        }
-        if(is_card_reward && has(R_CRUCIBLE) && r[R_CRUCIBLE_COUNT]<3) ++r[R_CRUCIBLE_COUNT];
+        r[R_REROLL_KIND]=0;
+        r[R_REROLL]=r[R_ACT2_CHOSEN]==135 && !(r[R_PACK_REROLL_USED]&1);
+        bool crucible=is_card_reward && has(R_CRUCIBLE) && r[R_CRUCIBLE_COUNT]<3;
+        bool allow_pool=is_card_reward && r[R_EVENT]!=16 && !r[R_BUNDLE_STAGE];
+        generate_pack(R_STOCK,count,room,who,grade,is_card_reward,allow_pool,upgrade_roll(room),
+                      r[R_ROOM]>=R_MONSTER && (room==R_MONSTER || room==R_ELITE || room==R_BOSS),R_REWARDS);
+        if(r[R_OUTCOME]) return;
         r[R_COUNT]=count;
         // Hefty Tablet uses ForNonCombatWithUniformOdds, without the
         // IsCardReward flag that enables Silken Tress.
-        if(is_card_reward)inv_card_rewards(r,count);
+        if(is_card_reward && room>=R_MONSTER && r[R_ROOM]>=R_MONSTER && has(160) &&
+           (r[R_CANDY_SEEN]&1))append_power(crucible);
+        if(is_card_reward)finish_pack(R_STOCK,r[R_COUNT]);
+        else apply_late_card_modifiers(R_STOCK,count,false);
     }
     D void add(int card,bool copy=false) {
         Route& r=*this;
@@ -645,6 +729,14 @@ struct Route {
     D u64 camp_actions() const {
         const Route& r=*this;
         int m=targets(true)?3:1;
+        int clone_bit=0;
+        if(r[R_ACT2_CHOSEN]==145)
+            for(int j=0;j<r[R_SIZE];++j)if(clone_marker(r[R_DECK+j])){clone_bit=512;break;}
+        if(r[R_CAMP_OPTIONS] && has(170)) {
+            // Only Smith refreshes after another action in this visit, and
+            // Clone drops if Cook removed the last Clone-marked card.
+            return ((r[R_CAMP_OPTIONS]&~514)|(m&2)|clone_bit)&~r[R_REST_USED];
+        }
         if(r[R_ACT2_CHOSEN]==157) m|=4;
         if(r[R_ACT3_CHOSEN]==173 && targets(false).count()>=2)m|=8;
         if(has(162) && r[336]<3)m|=16;
@@ -652,16 +744,17 @@ struct Route {
         if(find_card(N_ByrdonisEgg))m|=64;
         if(has(250) && r[R_SWOOPS]>=6)m|=128;
         if(r[R_WUPPY]<r[R_MAX_WUPPY])m|=256;
-        if(r[R_ACT2_CHOSEN]==145)
-            for(int j=0;j<r[R_SIZE];++j)if(clone_marker(r[R_DECK+j]))m|=512;
+        m|=clone_bit;
         return m&~r[R_REST_USED];
     }
     R_SLOW void multi_offer(int role,int packs,bool glass,bool fixedGrade) {
         // One RewardsSet. Populate every pack before any choice or skip.
         Route& r=*this;
         r[R_BUNDLE_STAGE]=glass;
+        r[R_HUNT_META]=0;
         for(int k=0;k<packs;++k) {
             int grade=glass?k/2:fixedGrade?k:-1;
+            if(k && grade>=0) r[R_HUNT_META]|=(grade+1)<<(2*k);
             offer(3,0,role,grade);
             if(r[R_OUTCOME])return;
             for(int i=0;i<3;++i)r[R_HUNT_CARDS+3*k+i]=r[R_STOCK+i];
@@ -677,7 +770,19 @@ struct Route {
         r[R_BUY_FLOW]=item;
         for(int i=0;i<11;++i) r[R_BACKUP+i]=r[R_STOCK+i];
         r[R_STREAM]=R_REWARDS;r[R_COUNT]=0;
-        if(item==169) { r[R_DOLLY]=1;enter_selection(R_TRANSFORM);return; }
+        if(item==169) {
+            // Dolly accepts all non-quest cards, including Eternal ones.
+            // Its mandatory one-card selection resolves inside the purchase.
+            int available=0,only=-1;
+            for(int j=0;j<r[R_SIZE];++j)if(played_kind(r[R_DECK+j])!=0){++available;only=j;}
+            if(available<=1) {
+                if(only>=0)add(r[R_DECK+only],true);
+                complete_room();
+            } else {
+                r[R_DOLLY]=1;r[R_PICK_COUNT]=1;r[R_RETURN]=R_MAP;r[R_PHASE]=R_TRANSFORM;
+            }
+            return;
+        }
         r[R_PHASE]=R_REWARD;
         if(item==167) {
             r[R_POTIONS_LEFT]=31;
@@ -771,6 +876,9 @@ struct Route {
         for(int j=R_EXTRA_POTION;j<920;++j) r[j]=0;
         for(int j=R_POISON;j<=R_MAX_WUPPY;++j) r[j]=0;
         r[R_BING]=r[R_DREAM]=r[R_MAW]=r[R_RETURNED_GOLD]=0;
+        r[R_REWARD_RELIC_ORDER]=r[R_THERMAE_RELIC]=0;
+        for(int j=R_MELTED_WAX;j<R_THERMAE_RELIC;++j) r[j]=0;
+        for(int j=R_PACK_REROLL_USED;j<=R_HUNT_META;++j) r[j]=0;
         #pragma unroll 1
         for(int i=0;i<16;++i) {
             Rng g; g.init(hash+route_stream_keys[i]); commit_stream(i,g);
@@ -811,9 +919,10 @@ struct Route {
         }
         if(r[R_LATENT]>=R_AFTER_GUILTY) complete_event();
         if(r[R_OUTCOME]==3) return;
-        if(r[R_LATENT]==R_SHEARS) r[R_HP]-=16;
+        if(r[R_LATENT]==R_SHEARS) inv_event_damage(r,16);
         if(r[R_LATENT]==183) add(2*N_Folly+1);
         r[R_REROLL]=r[R_REROLL_USED]=0;
+        r[R_PACK_REROLL_USED]=r[R_PACK_ALT_MENU]=r[R_REROLL_KIND]=r[R_HUNT_META]=0;
         r[R_MAULED]=r[R_MAULED_HI]=0;
         for(int k=0;k<4;++k)r[R_MAUL_EXT+k]=0;
         r[R_DECK_PAGE]=0;
@@ -822,6 +931,7 @@ struct Route {
         r[R_COUNT]=r[R_RGOLD]=r[R_RRELIC]=r[R_RPOTION]=r[R_EVENT]=r[R_VALUE]=0;
         r[R_SELECTED]=r[R_SKIPPED]=r[R_STAGE]=0;
         r[R_DISH_COUNT]=r[R_DISH]=r[R_OFFER_REMAINING]=r[R_BUNDLE_STAGE]=0;
+        r[R_MENU_GOLD]=0;
         r[R_CANCELLED]=r[R_RETURN]=r[R_PICK_COUNT]=r[R_PAID_COST]=0;
         if(r[R_HP]<=0) { r[R_HP]=0; r[R_OUTCOME]=-1; return; }
         if(r[R_BUY_FLOW]) {
@@ -855,6 +965,9 @@ struct Route {
     }
     D int resolve_unknown(int y,int x) {
         Route& r=*this;
+        Rng g; g.load(rng+2*n,n);
+        float v=float(g.uniform())*100.f;
+        g.save(rng+2*n,n);
         if(golden_path()) return R_UNKNOWN;
         bool canFight=!has(R_JUZU);
         for(int i=0;i<r[R_SIZE];++i) {
@@ -863,9 +976,6 @@ struct Route {
             if(type(c)==N_LanternKey && r[R_ACT]==3) return R_UNKNOWN;
         }
         bool canShop=r[R_ROOM]!=R_MERCHANT && neighbor_types(y+1,exits(y,x))!=(1<<R_MERCHANT);
-        Rng g; g.load(rng+2*n,n);
-        float v=float(g.uniform())*100.f;
-        g.save(rng+2*n,n);
         int m=canFight?r[R_MONSTER_ODDS]:0, t=m+r[R_TREASURE_ODDS];
         int room=canFight && v<=m?R_MONSTER:v<=t?R_CHEST:canShop && v<=t+r[R_SHOP_ODDS]?R_MERCHANT:R_UNKNOWN;
         if(canFight) r[R_MONSTER_ODDS]=room==R_MONSTER?10:r[R_MONSTER_ODDS]+10;
@@ -898,13 +1008,19 @@ struct Route {
         int potions=0;
         for(int i=0;i<slots();++i) if(r[inv_slot(i)]) potions|=1<<i;
         int id=pull_event(trades,potions);
+        int pre_planisphere_hp=r[R_HP];
         // Planisphere heals after the event eligibility test.
         inv_room(r,R_UNKNOWN);
+        advance_dowsing();
         if(id<1) { unsupported(2,id); return; }
         // Eligibility precedes AfterRoomEntered, including Maw Bank income.
+        int opening_gold=r[R_GOLD];
         if(r[R_MAW]==1)gain(12);
         r[R_EVENT]=r[R_LAST_EVENT]=id; r[R_PHASE]=R_EVENT_MENU;
         r[R_STAGE]=r[R_SKIPPED]=r[R_SELECTED]=r[R_COUNT]=r[R_VALUE]=0;
+        if(id==57)r[R_VALUE]=opening_gold;
+        if(id==61)r[R_VALUE]=pre_planisphere_hp/20;
+        r[R_MENU_GOLD]=opening_gold+1;
         for(int j=0;j<5;++j)r[R_BRIDGE_SKIP+j]=0;
         if(id>9) { setup_extra(id);return; }
         switch(id) {
@@ -944,6 +1060,17 @@ struct Route {
             }
         }
     }
+    D void advance_dowsing() {
+        Route& r=*this;
+        for(int i=0;i<r[R_SIZE];++i) {
+            int& c=r[R_DECK+i];
+            if(type(c)!=N_Dowsing)continue;
+            if(((c>>16)&3)!=3){c+=65536;continue;}
+            // CreateAndTransform removes the quest, then appends the
+            // replacement at the bottom of the persistent deck.
+            consume(R_DECK+i);--i;add(2*N_Abundance+1);
+        }
+    }
     R_SLOW void travel(int x) {
         Route& r=*this;
         if(has(R_BOOTS) && !(exits(r[R_ROW],r[R_COL])&(1<<x))) ++r[R_BOOTS_USED];
@@ -953,14 +1080,7 @@ struct Route {
         if(room==R_UNKNOWN) {
             room=resolve_unknown(y,x);
             if(room!=R_UNKNOWN)inv_room(r,R_UNKNOWN);
-            for(int i=0;i<r[R_SIZE];++i) {
-                int& c=r[R_DECK+i];
-                if(type(c)!=N_Dowsing)continue;
-                if(((c>>16)&3)!=3){c+=65536;continue;}
-                // CreateAndTransform removes the quest, then appends the
-                // replacement at the bottom of the persistent deck.
-                consume(R_DECK+i);--i;add(2*N_Abundance+1);
-            }
+            if(room!=R_UNKNOWN)advance_dowsing();
         }
         r[R_ROOM]=room;
         if(room!=R_UNKNOWN && r[R_MAW]==1)gain(12);
@@ -968,6 +1088,7 @@ struct Route {
         else if(room==R_CAMP) {
             r[R_REST_USED]=0;
             if(has(R_FEATHER)) heal(3*(r[R_SIZE]/5));
+            r[R_CAMP_OPTIONS]=0;r[R_CAMP_OPTIONS]=camp_actions();
             r[R_PHASE]=R_REST;
         } else if(room==R_MERCHANT) {
             merchant();
@@ -976,7 +1097,7 @@ struct Route {
             }
         }
         else if(room==R_CHEST) {
-            if(r[R_SPOILS] && y==length()-6 && x==3) {
+            if(r[R_SPOILS] && r[R_ACT]==2 && y==8 && x==3) {
                 for(int i=r[R_SIZE]-1;i>=0;--i) if(type(r[R_DECK+i])==N_SpoilsMap) {
                     gain(600);consume(R_DECK+i);
                 }
@@ -991,22 +1112,52 @@ struct Route {
     // modification of this reward. Thus combat offers 2,4,... receive it.
     R_SLOW void append_power(bool crucible) {
         Route& r=*this;
-        int role=r[R_HERO], k=16*role+3;
-        int power_count=pool_boundary[k+1]-pool_boundary[k];
-        if(!power_count) return;
-        int existing=0;
-        for(int i=0;i<r[R_COUNT];++i)
-            existing+=played_kind(r[R_STOCK+i])==3;
-        int used=existing==power_count?0:r[R_COUNT];
+        int role=r[R_HERO];
+        bool use_prism=r[R_ACT2_CHOSEN]==132 && role<6;
+        bool use_rug=role<6 && has(168);
         int grade=roll_grade(r[R_ROOM],true);
         int card=-1;
-        for(int i=0;i<3 && card<0;++i) card=roll_card(role,(grade+i)%3,3,R_STOCK,used);
+        if(use_prism) {
+            int pools=6+int(use_rug);
+            const int poolOrder[7]={0,1,3,4,2,5,6};
+            int power_count=0, existing=0;
+            for(int j=0;j<pools;++j) power_count+=pool_boundary[16*j+4]-pool_boundary[16*j+3];
+            if(!power_count) return;
+            for(int i=0;i<r[R_COUNT];++i) existing+=played_kind(r[R_STOCK+i])==3;
+            int used=existing==power_count?0:r[R_COUNT];
+            for(int d=0;d<3 && card<0;++d) {
+                int g=(grade+d)%3, options=0;
+                for(int j=0;j<pools;++j) options+=pool_boundary[16*j+4*(g+1)+3+1]-pool_boundary[16*j+4*(g+1)+3];
+                for(int j=0;j<used;++j) {
+                    int c=r[R_STOCK+j], t=type(c);
+                    options-=c>0 && played_kind(c)==3 && card_grade(t)==g;
+                }
+                if(options<=0) continue;
+                int rank=roll(options);
+                for(int ix=0;ix<pools && card<0;++ix) {
+                    int k=16*poolOrder[ix]+4*(g+1)+3;
+                    for(int pos=pool_boundary[k];pos<pool_boundary[k+1];++pos) {
+                        int id=pool_id[pos]; bool dup=false;
+                        for(int h=0;h<used;++h) dup|=type(r[R_STOCK+h])==id;
+                        if(!dup && rank--==0){card=id;break;}
+                    }
+                }
+            }
+        } else {
+            int k=16*role+3;
+            int power_count=pool_boundary[k+1]-pool_boundary[k]+(use_rug?pool_boundary[100]-pool_boundary[99]:0);
+            if(!power_count) return;
+            int existing=0;
+            for(int i=0;i<r[R_COUNT];++i) existing+=played_kind(r[R_STOCK+i])==3;
+            int used=existing==power_count?0:r[R_COUNT];
+            for(int i=0;i<3 && card<0;++i) card=roll_card(role,(grade+i)%3,3,R_STOCK,used,-1,use_rug);
+        }
         if(card<0) return;
         bool rare=card_grade(card)==2;
         float chance=rare?0.f:(r[R_ACT]-1)*(r[R_ASC]>=7?.125f:.25f);
         int code=2*card+1+(float(uniform_stream(R_REWARDS))<=chance);
         if(crucible) code+=!upgraded(code);
-        r[R_STOCK+r[R_COUNT]++]=inv_augment(r,code,true);
+        r[R_STOCK+r[R_COUNT]++]=inv_augment(r,code,true,false);
     }
     R_SLOW void after_battle(int remainingHp,int escapeGold) {
         Route& r=*this;
@@ -1019,13 +1170,16 @@ struct Route {
             int c=r[R_TOOTH_CARDS+idx];
             --r[R_TOOTH_COUNT];
             for(int j=idx;j<r[R_TOOTH_COUNT];++j)r[R_TOOTH_CARDS+j]=r[R_TOOTH_CARDS+j+1];
-            add(c+!upgraded(c));
+            if(can_level(c)) level_up(c);
+            add(c);
         }
-        if(r[R_ACT2_CHOSEN]==158 && r[R_MELT]<15 && ++r[R_MELT]%3==0 && r[R_TOY_COUNT]) {
-            int id=r[R_TOYS];
-            remove_wax(id);
-            --r[R_TOY_COUNT];
-            for(int j=0;j<r[R_TOY_COUNT];++j)r[R_TOYS+j]=r[R_TOYS+j+1];
+        if(r[R_ACT2_CHOSEN]==158 && r[R_MELT]<15 && ++r[R_MELT]%3==0) {
+            while(r[R_TOY_COUNT]) {
+                int id=r[R_TOYS];
+                --r[R_TOY_COUNT];
+                for(int j=0;j<r[R_TOY_COUNT];++j)r[R_TOYS+j]=r[R_TOYS+j+1];
+                if(has(id)) {remove_wax(id);break;}
+            }
         }
 #endif
         if(has(R_CHEESE)) grow(1);
@@ -1034,6 +1188,11 @@ struct Route {
             r[R_STREAM]=R_COMBAT_CARD_SELECTION;upgrade_random(r[R_IMPROVE]);
             r[R_IMPROVE]=0;r[R_STREAM]=R_REWARDS;
         }
+        // AfterCombatEnd also runs for event combats with custom rewards.
+        if(r[R_KINDLE]>0) --r[R_KINDLE];
+        if(has(R_FISHING) && r[R_ROOM]==R_MONSTER && ++r[R_FISH_COUNT]%3==0) {
+            r[R_STREAM]=R_NONCOMBAT; upgrade_random(1); r[R_STREAM]=R_REWARDS;
+        }
         if(r[R_EVENT]==12 && r[R_ENC]>=83 && r[R_ENC]<=85) {
             r[R_PHASE]=R_REWARD;r[R_COUNT]=0;
             if(r[R_DUMMY_TIMEOUT]) {complete_room();return;}
@@ -1041,10 +1200,6 @@ struct Route {
             if(r[R_ENC]==84) {stable_upgrade(2,R_EVENT_RNG);complete_room();return;}
             if(r[R_ENC]==85) {r[R_STREAM]=R_EVENT_RNG;r[R_RRELIC]=relic();}
             return;
-        }
-        if(r[R_KINDLE]>0) --r[R_KINDLE];
-        if(has(R_FISHING) && r[R_ROOM]==R_MONSTER && ++r[R_FISH_COUNT]%3==0) {
-            r[R_STREAM]=R_NONCOMBAT; upgrade_random(1); r[R_STREAM]=R_REWARDS;
         }
         if(r[R_ACT3_CHOSEN]==178 && r[R_ROOM]==R_ELITE) stable_upgrade(4);
         bool boss=r[R_ROOM]==R_BOSS, elite=r[R_ROOM]==R_ELITE, poor=r[R_ASC]>=3;
@@ -1061,60 +1216,73 @@ struct Route {
             bool got=force || float(uniform_stream(R_REWARDS))<threshold;
             if(!force) r[R_POT_ODDS]+=got?-100:100;
             // GoldReward omits the slot entirely at zero gold proportion.
-            r[R_RGOLD]=escapeGold==1?0:r[R_EVENT]==24?300:lo+roll(hi-lo+1);
+            r[R_RGOLD]=escapeGold==1?0:r[R_EVENT]==24?300+roll(1):lo+roll(hi-lo+1);
             r[R_RPOTION]=got?potion_drop():0;
-            bool crucible=has(R_CRUCIBLE) && r[R_CRUCIBLE_COUNT]<3;
             offer(3,r[R_ROOM]);
-            if(!r[R_OUTCOME] && has(160) && (++r[R_CANDY_SEEN]&1)==0) append_power(crucible);
+            if(!r[R_OUTCOME] && has(160))++r[R_CANDY_SEEN];
             r[R_RRELIC]=elite?relic():0;
         }
         if(r[R_EVENT]==47)r[R_RECOVERED_CARD]=2*N_LanternKey+1;
         if(r[R_EVENT]==32){r[R_RRELIC]=relic();r[R_EXTRA_POTION]=potion_drop();}
-        if(r[R_WONGO_TICKET]>0 && !--r[R_WONGO_TICKET]) {
-            int offset=__popc(r[R_EXTRA_RELICS]);
-            for(int j=0;j<3;++j) {
-                if(offset>=9){unsupported(7,offset);return;}
-                r[R_FAKE_RELICS+offset]=relic();r[R_EXTRA_RELICS]|=1<<offset++;
-            }
-            r[R_WONGO_TICKET]=-1;
-        }
-        if(elite && (r[R_ACT2_CHOSEN]==191 || r[R_ACT3_CHOSEN]==191)) r[R_LAVA_GIFT]=relic();
-        if(has(R_LAVA) && boss && r[R_ACT]==1) { r[R_RRELIC]=relic();r[R_LAVA_GIFT]=relic(); }
-        // Royalties is populated as a distinct reward, not added to the
-        // wallet when the last enemy dies. Preserve an Aubergine offer too.
-        if(r[R_BONUS_GOLD])next_stream(R_REWARDS);
-        if(has(158) && !(boss && r[R_ACT]==3)) {
-            if(r[R_BONUS_GOLD]) {
-                int off=__popc(r[R_EXTRA_RELICS]);
-                if(off>=9){unsupported(7,off);return;}
-                r[R_FAKE_RELICS+off]=-15;r[R_EXTRA_RELICS]|=1<<off;
-            } else r[R_BONUS_GOLD]=15;
+        // Populate PendingExtraRewards (The Hunt, Heist gold) before ModifyRewards.
+        if(r[R_HUNT]>8) {unsupported(7,r[R_HUNT]);return;}
+        r[R_HUNT_META]=0;
+        for(int k=0;k<r[R_HUNT];++k) {
+            int offset=R_HUNT_CARDS+3*k;
+            generate_pack(offset,3,r[R_ROOM],r[R_HERO],-1,true,true,true,true,R_REWARDS);
+            if(r[R_OUTCOME])return;
+            finish_pack(offset,3);
+            r[R_HUNT_MASK]|=1<<k;
         }
         // Fixed Heist gold is a populated extra reward. GoldReward.Populate
         // still draws an integer when the inclusive bounds are equal.
         if(r[R_RETURNED_GOLD]) next_stream(R_REWARDS);
-        if((has(164) && r[R_ROOM]==R_MONSTER) || (has(165) && elite)) {
-            if(r[R_ACT2_CHOSEN]==132)prism_offer(3,elite?R_BOSS:R_MONSTER,-1,R_EXTRA_CARDS);
-            else for(int i=0;i<3;++i) {
-                int t=roll_card(r[R_HERO],roll_grade(elite?R_BOSS:R_MONSTER),0,R_EXTRA_CARDS,i);
-                if(t<0) { unsupported(3,-1);return; }
-                float chance=card_grade(t)==2?0.f:(r[R_ACT]-1)*(r[R_ASC]>=7?.125f:.25f);
-                int c=2*t+1+(float(uniform_stream(R_REWARDS))<=chance);
-                r[R_EXTRA_CARDS+i]=inv_augment(r,c,false);
+        // RoyaltiesPower precedes Relics in ModifyRewards; Relics run in acquisition order.
+        if(r[R_BONUS_GOLD]) next_stream(R_REWARDS);
+        auto run_reward_relic=[&](int tag) {
+            if(tag==1 && has(R_LAVA) && boss && r[R_ACT]==1) {
+                r[R_RRELIC]=relic();r[R_LAVA_GIFT]=relic();
+            } else if(tag==2 && has(158) && !finalBoss) {
+                if(r[R_BONUS_GOLD]) {
+                    int off=__popc(r[R_EXTRA_RELICS]);
+                    if(off>=9){unsupported(7,off);return;}
+                    r[R_FAKE_RELICS+off]=-15;r[R_EXTRA_RELICS]|=1<<off;
+                } else r[R_BONUS_GOLD]=15;
+            } else if(tag==3 && has(164) && r[R_ROOM]==R_MONSTER) {
+                generate_pack(R_EXTRA_CARDS,3,R_MONSTER,r[R_HERO],-1,true,true,true,true,R_REWARDS);
+                if(r[R_OUTCOME])return;
+                finish_pack(R_EXTRA_CARDS,3);
+                r[R_QUEUED_CARDS]=1;
+            } else if(tag==4 && has(165) && elite) {
+                generate_pack(R_EXTRA_CARDS,3,R_BOSS,r[R_HERO],-1,true,true,true,true,R_REWARDS);
+                if(r[R_OUTCOME])return;
+                finish_pack(R_EXTRA_CARDS,3);
+                r[R_QUEUED_CARDS]=1;
+            } else if(tag==5 && r[R_WONGO_TICKET]>0 && !--r[R_WONGO_TICKET]) {
+                int offset=__popc(r[R_EXTRA_RELICS]);
+                for(int j=0;j<3;++j) {
+                    if(offset>=9){unsupported(7,offset);return;}
+                    r[R_FAKE_RELICS+offset]=relic();r[R_EXTRA_RELICS]|=1<<offset++;
+                }
+                r[R_WONGO_TICKET]=-1;
+            } else if(tag==6 && elite && (r[R_ACT2_CHOSEN]==191 || r[R_ACT3_CHOSEN]==191)) {
+                r[R_LAVA_GIFT]=relic();
             }
-            r[R_QUEUED_CARDS]=1;
+        };
+        int seen_relic_tags=0, order=r[R_REWARD_RELIC_ORDER];
+        for(int shift=0;shift<18;shift+=3) {
+            int tag=(order>>shift)&7;
+            if(!tag) break;
+            seen_relic_tags|=1<<tag;
+            run_reward_relic(tag);
+            if(r[R_OUTCOME]) return;
         }
-        if(r[R_HUNT]>8) {unsupported(7,r[R_HUNT]);return;}
-        for(int k=0;k<r[R_HUNT];++k) {
-            int offset=R_HUNT_CARDS+3*k;
-            for(int i=0;i<3;++i) {
-                int t=roll_card(r[R_HERO],roll_grade(r[R_ROOM]),0,offset,i);
-                if(t<0){unsupported(3,-1);return;}
-                float chance=card_grade(t)==2?0.f:(r[R_ACT]-1)*(r[R_ASC]>=7?.125f:.25f);
-                r[offset+i]=inv_augment(r,2*t+1+(float(uniform_stream(R_REWARDS))<=chance),false);
-            }
-            r[R_HUNT_MASK]|=1<<k;
+        for(int tag=1;tag<=6;++tag) {
+            if(seen_relic_tags&(1<<tag)) continue;
+            run_reward_relic(tag);
+            if(r[R_OUTCOME]) return;
         }
+        if(finalBoss && (r[R_HUNT_MASK] || r[R_QUEUED_CARDS]) && has(160)) ++r[R_CANDY_SEEN];
         if(finalBoss && !(r[R_HUNT_MASK] || r[R_EXTRA_RELICS] || r[R_RETURNED_GOLD] ||
            r[R_RECOVERED_CARD] || r[R_EXTRA_POTION] || r[R_BONUS_GOLD] ||
            r[R_QUEUED_CARDS] || r[R_GRIMOIRE] || r[R_LAVA_GIFT])) {
@@ -1139,16 +1307,89 @@ struct Route {
         if(!(*this)[R_OUTCOME] && inv_merchant_pending(*this)) return inv_merchant_menu(*this);
         u64 mask=menu_mask();
 #ifdef NATIVE_INVENTORY
-        if(!(*this)[R_OUTCOME] && (*this)[R_PHASE] &&
-           !((*this)[R_PHASE]==R_EVENT_MENU && potion_locked()))
+        int phase=(*this)[R_PHASE];
+        if(!(*this)[R_OUTCOME] && phase && phase<=R_EVENT_MENU &&
+           !potion_locked() &&
+           !(phase==R_ANCIENT && (*this)[R_NESTED] && (*this)[R_COUNT]==1))
             mask|=inv_strategic_mask(*this);
 #endif
         return mask;
     }
-    D DeckBits claw_targets() const {
+    D DeckBits transform_targets() const {
+        const Route& r=*this;
         DeckBits m=targets(false);
+        for(int j=0;j<r[R_SIZE];++j) {
+            int t=type(r[R_DECK+j]);
+            if(t==N_Dowsing || t==N_ByrdonisEgg || t==N_LanternKey || t==N_SpoilsMap)m.clear(j);
+        }
+        return m;
+    }
+    D DeckBits claw_targets() const {
+        DeckBits m=transform_targets();
         m.low&=~word(R_MAULED);m.middle&=~word(R_MAUL_EXT);m.high&=~word(R_MAUL_EXT+2);
         return m;
+    }
+    D DeckBits wood_targets() const {
+        const Route& r=*this;
+        DeckBits m=transform_targets();
+        for(int j=0;j<r[R_SIZE];++j) {
+            int t=type(r[R_DECK+j]);
+            if(t!=StrikeIronclad && t!=DefendIronclad && t!=Bash && !(t>=25 && t<=33)) m.clear(j);
+        }
+        return m;
+    }
+    D int active_packs() const {
+        const Route& r=*this;
+        return ((!r[R_POTIONS_LEFT] && r[R_COUNT])?1:0) |
+               (r[R_QUEUED_CARDS]?2:0) |
+               ((r[R_HUNT_MASK]&0xff)<<2);
+    }
+    R_SLOW void sacrifice_pack(int pack) {
+        Route& r=*this;
+        if(!pack) r[R_COUNT]=0;
+        else if(pack==1) r[R_QUEUED_CARDS]=0;
+        else r[R_HUNT_MASK]&=~(1<<(pack-2));
+        if((++r[R_SACRIFICE]&1)==0) {
+            int prev=r[R_STREAM]; r[R_STREAM]=R_REWARDS;
+            obtain(relic());
+            r[R_STREAM]=prev;
+        }
+    }
+    R_SLOW void reroll_pack(int pack) {
+        Route& r=*this;
+        r[R_PACK_REROLL_USED]|=1<<pack;
+        if(!pack) {
+            r[R_REROLL_USED]=1;
+            r[R_REROLL]=0;
+            if(r[R_REROLL_KIND]&8) {
+                generate_pack(R_STOCK,3,0,r[R_REROLL_ROLE],r[R_REROLL_RARITY],true,false,false,false,R_REWARDS);
+                if(r[R_OUTCOME]) return;
+                finish_pack(R_STOCK,3);
+                r[R_COUNT]=3;
+                return;
+            }
+            offer(3,r[R_REROLL_SOURCE],r[R_REROLL_ROLE],r[R_REROLL_RARITY]);
+            return;
+        }
+        if(pack==1) {
+            int room=r[R_ROOM]==R_ELITE?R_BOSS:R_MONSTER;
+            generate_pack(R_EXTRA_CARDS,3,room,r[R_HERO],-1,true,true,true,true,R_REWARDS);
+            if(r[R_OUTCOME]) return;
+            finish_pack(R_EXTRA_CARDS,3);
+            return;
+        }
+        int k=pack-2, offset=R_HUNT_CARDS+3*k;
+        int grade=((r[R_HUNT_META]>>(2*k))&3)-1;
+        bool sphere=r[R_EVENT]==18;
+        int room=sphere || r[R_EVENT]==16 || r[R_EVENT]==53 || r[R_ROOM]==R_MERCHANT || r[R_ROOM]==R_START ? 0 : r[R_ROOM];
+        int role=r[R_EVENT]==16?r[R_REROLL_ROLE]:r[R_HERO];
+        bool allow_pool=sphere || (r[R_EVENT]!=16 && !r[R_BUNDLE_STAGE]);
+        bool allow_upg=sphere || upgrade_roll(room);
+        bool from_vic=!sphere && room>=R_MONSTER;
+        int stream=sphere?R_EVENT_RNG:R_REWARDS;
+        generate_pack(offset,3,room,role,grade,true,allow_pool,allow_upg,from_vic,stream);
+        if(r[R_OUTCOME]) return;
+        finish_pack(offset,3);
     }
     D u64 menu_mask() const {
         Route const& r=*this;
@@ -1162,29 +1403,50 @@ struct Route {
             return m;
         }
         int page=r[R_DECK_PAGE];
-        if(phase==R_SMITH)return targets(true).menu(page);
+        if(phase==R_SMITH) {
+            DeckBits eligible=targets(true);
+            for(int i=0;i<r[R_SKIPPED];++i) eligible.clear(r[R_DECK_WORK+i]);
+            return eligible.menu(page);
+        }
         if(phase==R_TRANSFORM) {
             if(r[R_LATENT]==170)return claw_targets().menu(page)|1;
-            if(r[R_LATENT]==R_AFTER_ENCHANT)return event_targets(r[R_STAGE]).menu(page);
+            if(r[R_LATENT]==R_AFTER_ENCHANT) {
+                DeckBits eligible=event_targets(r[R_STAGE]);
+                for(int i=0;i<r[R_SKIPPED];++i) eligible.clear(r[R_DECK_WORK+i]);
+                return eligible.menu(page);
+            }
             if(r[R_DOLLY]) {
                 DeckBits eligible;
                 for(int j=0;j<r[R_SIZE];++j)
                     if(played_kind(r[R_DECK+j])!=0)eligible.set(j);
                 return eligible.menu(page);
             }
-            DeckBits eligible=targets(false);
+            DeckBits eligible=transform_targets();
             eligible.clear(r[R_SELECTED]-1);
             if(r[R_LATENT]==190)eligible.clear(r[R_SKIPPED]-1);
-            if(r[R_LATENT]==R_AFTER_WOOD) {
-                for(int i=0;i<r[R_SIZE];++i) {
-                    int t=type(r[R_DECK+i]);
-                    if(t!=StrikeIronclad && t!=DefendIronclad && t!=Bash && !(t>=25 && t<=33))
-                        eligible.clear(i);
-                }
-            }
+            if(r[R_LATENT]==R_AFTER_WOOD) return wood_targets().menu(page);
             return eligible.menu(page);
         }
-        if(phase==R_REMOVE)return removable().menu(page)|(r[R_RETURN]==R_SHOP);
+        if(phase==R_REMOVE) {
+            DeckBits all_rem=removable(), raw=all_rem;
+            for(int i=0;i<r[R_SKIPPED];++i) raw.clear(r[R_DECK_WORK+i]);
+            DeckBits eligible;
+            if(!remove_curse_first()) eligible=raw;
+            else {
+                int k=0;
+                for(int j=0;j<size;++j)
+                    if(all_rem.has(j) && card_kind(type(r[R_DECK+j]))==4) {
+                        if(raw.has(j)) eligible.set(k);
+                        ++k;
+                    }
+                for(int j=0;j<size;++j)
+                    if(!(all_rem.has(j) && card_kind(type(r[R_DECK+j]))==4)) {
+                        if(raw.has(j)) eligible.set(k);
+                        ++k;
+                    }
+            }
+            return eligible.menu(page)|((r[R_RETURN]==R_SHOP && !r[R_PARASOL]) || r[R_LATENT]==R_AFTER_COOK);
+        }
         if(phase==R_REST) return camp_actions();
         if(phase==R_TREASURE) return 3;
         if(phase==R_EVENT_MENU) {
@@ -1196,29 +1458,35 @@ struct Route {
             for(int i=0;i<r[R_COUNT];++i) {
                 int v=r[R_STOCK+i];
                 if(v==R_SCROLL_BOXES && size>DECK_LIMIT-3) continue;
-                if((v==R_SCISSORS && (size<=1 || !targets(false))) || (v==R_SCROLL && !space)) continue;
+                if((v==R_SCISSORS && !targets(false)) || (v==R_SCROLL && !space)) continue;
                 mask|=1ULL<<i;
             }
             return mask?mask:1;
         }
         bool slot=free_slot()>=0;
         if(phase==R_REWARD) {
+            if(r[R_PACK_ALT_MENU]) {
+                int choices=r[R_PACK_ALT_MENU]==1?active_packs():(active_packs()&~r[R_PACK_REROLL_USED]);
+                return 1ULL|(u64(choices)<<1);
+            }
             mask=(!r[R_RECOVERED_CARD]) | (r[R_RGOLD]?2:0) | (r[R_RRELIC]?4:0) | (slot&&r[R_RPOTION]?8:0);
             if(slot && (r[R_EVENT]==R_HOLLOW || r[R_EVENT]==31 || r[R_ROOM]==R_CAMP) && r[R_VALUE]) mask|=1<<11;
             if(r[R_BONUS_GOLD]) mask|=1<<15;
             // Slot 63 remains independent of eight possible Hunt packs.
             if(r[R_RETURNED_GOLD]) mask|=1ULL<<63;
             if(slot && r[R_EXTRA_POTION]) mask|=1<<14;
-            if(space && r[R_RECOVERED_CARD]) mask|=1<<13;
+            if(r[R_RECOVERED_CARD]) mask|=1<<13;
             // Cauldron uses STOCK for potions. Neither Lasting Candy nor The
             // Hunt may interpret the fourth or fifth potion as a card.
             if(space && !r[R_POTIONS_LEFT] && r[R_COUNT]>=4) mask|=1<<16;
             if(r[R_GRIMOIRE] && removable()) mask|=1<<17;
-            if(r[R_REROLL] && r[R_COUNT] && !r[R_POTIONS_LEFT])mask|=1ULL<<62;
+            int packs=active_packs();
+            if(r[R_ACT2_CHOSEN]==135 && (packs&~r[R_PACK_REROLL_USED]))mask|=1ULL<<62;
             if(r[R_LAVA_GIFT]) mask|=1<<12;
             if(r[R_POTIONS_LEFT]) { if(slot) mask|=u64(r[R_POTIONS_LEFT])<<18; }
-            else if(r[R_COUNT]) mask|=(space?112:0) | (has(R_WING)?128:0);
-            if(!r[R_POTIONS_LEFT]) {
+            else if(r[R_COUNT]) mask|=(space?112:0);
+            if(has(R_WING) && packs) mask|=128;
+            if(!r[R_POTIONS_LEFT] || r[R_HUNT_MASK]) {
                 if(r[R_QUEUED_CARDS] && space) mask|=7ULL<<18;
                 for(int i=0;i<8 && space;++i) if(r[R_HUNT_MASK]&(1<<i))mask|=7ULL<<(21+3*i);
             }
@@ -1228,25 +1496,144 @@ struct Route {
             for(int i=0;i<11;++i)
                 if(r[R_STOCK+i] && r[R_PRICE+i]<=r[R_GOLD] && (i<5?space:i<8||slot))
                     mask|=2ULL<<i;
-            if(!r[R_CANCELLED] && r[R_PAID_COST] && r[R_PAID_COST]<=r[R_GOLD] && size>1 && targets(false))
+            if(r[R_PAID_COST] && r[R_PAID_COST]<=r[R_GOLD] && targets(false))
                 mask|=1<<12;
             for(int i=0;i<2;++i)
                 if(space && r[R_COLOR+i] && r[R_COLOR_PRICE+i]<=r[R_GOLD]) mask|=1ULL<<(16+i);
         } else return 0;
-        for(int i=0;i<3;++i) if(r[R_POTION+i]) mask|=1ULL<<(i+(phase==R_SHOP?13:8));
+        if(!potion_locked())for(int i=0;i<3;++i) if(r[R_POTION+i]) mask|=1ULL<<(i+(phase==R_SHOP?13:8));
         return mask;
+    }
+    D bool remove_curse_first() const {
+        const Route& r=*this;
+        return r[R_RETURN]==R_SHOP || (r[R_RETURN]==R_REWARD && r[R_GRIMOIRE]) ||
+               r[R_LATENT]==R_AFTER_GUILTY || r[R_LATENT]==R_AFTER_NORMALITY ||
+               r[R_LATENT]==R_AFTER_SPORE || r[R_LATENT]==R_AFTER_ZEN ||
+               r[R_LATENT]==R_AFTER_AMALGAMATE || r[R_LATENT]==R_SHEARS || r[R_LATENT]==153;
+    }
+    D int remove_phys_slot(int logical_idx) const {
+        const Route& r=*this;
+        if(!remove_curse_first()) return logical_idx;
+        DeckBits pool=removable();
+        int size=r[R_SIZE], rem=logical_idx;
+        for(int j=0;j<size;++j)
+            if(pool.has(j) && card_kind(type(r[R_DECK+j]))==4 && !rem--) return j;
+        for(int j=0;j<size;++j)
+            if(!(pool.has(j) && card_kind(type(r[R_DECK+j]))==4) && !rem--) return j;
+        return logical_idx;
+    }
+    D void pick_remove(int slot) {
+        Route& r=*this;
+        int pos=R_DECK+slot;
+        if(r[R_PICK_COUNT]>1 || r[R_SKIPPED]) {
+            int n=r[R_SKIPPED]++;
+            r[R_DECK_WORK+n]=slot;
+            if(--r[R_PICK_COUNT]>0) return;
+            int total=n+1;
+            if(r[R_LATENT]==144) {
+                for(int k=0;k<total;++k) {
+                    int c=r[R_DECK+r[R_DECK_WORK+k]],i=r[R_TOOTH_COUNT]++;
+                    while(i && card_order[type(r[R_TOOTH_CARDS+i-1])]>card_order[type(c)]) {
+                        r[R_TOOTH_CARDS+i]=r[R_TOOTH_CARDS+i-1];--i;
+                    }
+                    r[R_TOOTH_CARDS+i]=c;
+                }
+            }
+            for(int k=0;k<total;++k) {
+                int best=k;
+                for(int m=k+1;m<total;++m)
+                    if(r[R_DECK_WORK+m]>r[R_DECK_WORK+best]) best=m;
+                int tmp=r[R_DECK_WORK+k];
+                r[R_DECK_WORK+k]=r[R_DECK_WORK+best];
+                r[R_DECK_WORK+best]=tmp;
+            }
+            for(int k=0;k<total;++k) {
+                int s=r[R_DECK_WORK+k];
+                for(int j=s+1;j<r[R_SIZE];++j) r[R_DECK+j-1]=r[R_DECK+j];
+                r[R_DECK+--r[R_SIZE]]=0;
+            }
+            r[R_SKIPPED]=0;
+            complete_room();
+            return;
+        }
+        if(r[R_LATENT]==144) {
+            int c=r[pos],i=r[R_TOOTH_COUNT]++;
+            while(i && card_order[type(r[R_TOOTH_CARDS+i-1])]>card_order[type(c)]) {
+                r[R_TOOTH_CARDS+i]=r[R_TOOTH_CARDS+i-1];--i;
+            }
+            r[R_TOOTH_CARDS+i]=c;
+        }
+        for(int j=slot+1;j<r[R_SIZE];++j) r[R_DECK+j-1]=r[R_DECK+j];
+        r[R_DECK+--r[R_SIZE]]=0;
+        if(r[R_RETURN]==R_SHOP) {
+            if(r[R_PARASOL]){
+                r[R_PARASOL]=0;r[R_PAID_COST]=0;++r[R_REMOVALS];
+                r[R_PHASE]=R_SHOP;r[R_RETURN]=r[R_PICK_COUNT]=0;return;
+            }
+            if(r[R_MAW]==1 && r[R_PAID_COST])r[R_MAW]=-1;
+            r[R_GOLD]-=r[R_PAID_COST]; r[R_PAID_COST]=0; ++r[R_REMOVALS];
+            r[R_PHASE]=R_SHOP; r[R_RETURN]=r[R_PICK_COUNT]=0; return;
+        }
+        if(r[R_RETURN]==R_REWARD && r[R_GRIMOIRE]) {
+            --r[R_GRIMOIRE];
+            r[R_PHASE]=R_REWARD; r[R_RETURN]=r[R_PICK_COUNT]=0; return;
+        }
+        if(--r[R_PICK_COUNT]<=0) complete_room();
+    }
+    // CardSelectCmd.SelectCardsAsync selects the whole mandatory set
+    // automatically. Optional or cancellable menus must remain visible.
+    D void auto_pick() {
+        Route& r=*this;
+        int phase=r[R_PHASE], count=r[R_PICK_COUNT];
+        if(r[R_OUTCOME] || !count || r[R_SELECTED] || r[R_LATENT]==R_AFTER_COOK ||
+           r[R_LATENT]==170 || r[R_LATENT]==R_AFTER_ENCHANT ||
+           ((phase==R_SMITH || phase==R_REMOVE) && r[R_SKIPPED]) ||
+           (r[R_RETURN]==R_SHOP && !r[R_PARASOL]))return;
+        if(phase==R_SMITH && r[R_ROOM]!=R_CAMP) {
+            DeckBits pool=targets(true);
+            if(pool.count()!=count)return;
+            for(int i=0;i<count;++i)level_up(r[R_DECK+pool.at(i)]);
+            complete_room();
+        } else if(phase==R_TRANSFORM && !r[R_DOLLY]) {
+            DeckBits pool=r[R_LATENT]==R_AFTER_WOOD?wood_targets():transform_targets();
+            if(pool.count()!=count)return;
+            for(int i=0;i<count && r[R_PHASE]==phase;++i)pick_card(pool.at(i)+1,phase);
+        } else if(phase==R_REMOVE) {
+            DeckBits pool=removable();
+            if(pool.count()!=count)return;
+            if(remove_curse_first()) {
+                for(int j=0;j<r[R_SIZE] && r[R_PHASE]==phase;++j)
+                    if(pool.has(j) && card_kind(type(r[R_DECK+j]))==4) pick_remove(j);
+                for(int j=0;j<r[R_SIZE] && r[R_PHASE]==phase;++j)
+                    if(pool.has(j) && card_kind(type(r[R_DECK+j]))!=4) pick_remove(j);
+            } else {
+                for(int i=0;i<count && r[R_PHASE]==phase;++i)pick_remove(pool.at(i));
+            }
+        }
     }
     D void enter_selection(int phase, int next=R_MAP,int count=1) {
         Route& r=*this;
         r[R_PHASE]=phase; r[R_RETURN]=next; r[R_PICK_COUNT]=count;
-        if(phase==R_SMITH || phase==R_REMOVE || phase==R_TRANSFORM)
-            r[R_PICK_COUNT]=min(count,targets(phase==R_SMITH).count());
-        if((phase==R_SMITH && !targets(true)) ||
-           ((phase==R_TRANSFORM || phase==R_REMOVE) && !targets(false))) complete_room();
+        if(phase==R_SMITH || phase==R_REMOVE) r[R_SKIPPED]=0;
+        if(phase==R_SMITH || phase==R_REMOVE || phase==R_TRANSFORM) {
+            DeckBits candidates=phase==R_REMOVE?removable():phase==R_TRANSFORM?
+                (r[R_LATENT]==R_AFTER_ENCHANT?event_targets(r[R_STAGE]):
+                 r[R_LATENT]==R_AFTER_WOOD?wood_targets():transform_targets()):targets(true);
+            r[R_PICK_COUNT]=min(count,candidates.count());
+            if(!r[R_PICK_COUNT])complete_room();
+        }
     }
     D void pick_card(int a,int phase) {
         Route& r=*this;
         if(phase==R_PICK) { resolve_grid(a);return; }
+        if(r[R_LATENT]==R_AFTER_COOK) {
+            // Cook is cancelable until both original deck slots are committed.
+            if(!a){r[R_LATENT]=0;complete_room();return;}
+            if(!r[R_SELECTED]){r[R_SELECTED]=a;--r[R_PICK_COUNT];return;}
+            consume(R_DECK+r[R_SELECTED]-1);
+            if(a>r[R_SELECTED])--a;
+            r[R_SELECTED]=0;
+        }
         if(r[R_LATENT]==170) {
             if(a) {
                 int page=(a-1)/PAGE_CARDS, row=page?R_MAUL_EXT+(page-1)*2:R_MAULED;
@@ -1263,35 +1650,61 @@ struct Route {
                 for(int k=i+1;k<count;++k)r[R_STOCK+k]-=r[R_STOCK+k]>slot;
                 while(j && index[j-1]>slot){index[j]=index[j-1];cards[j]=cards[j-1];--j;}
                 index[j]=slot;
-                int enchant=(c>>11)&15;
-                if(enchant==7 || enchant==11 || (enchant==8 && type(c)==DefendIronclad))enchant=0;
-                cards[j]=(2*N_Maul+1+upgraded(c))|(enchant<<11);
+                int tag=(c>>11)&31;
+                if(clone_marker(c)) tag=7;
+                else if(tag==7 || tag==11 || tag==25 || (tag==8 && type(c)==DefendIronclad) ||
+                        (tag==6 && played_kind(c)==2) || (tag==9 && played_kind(c)!=1))tag=0;
+                else if(tag==10 && played_kind(c)==3)tag=21;
+                else if(tag==8 && played_kind(c)==3)tag=10;
+                cards[j]=(2*N_Maul+1+upgraded(c))|(tag<<11)|(tag==16?int(1u<<31):0);
             }
             for(int i=0;i<count;++i)add(cards[i]);
             r[R_SELECTED]=0;complete_room();
             return;
         }
-        if(!a) { // Collapse the zero-cost open/cancel loop until the next purchase.
+        if(!a) {
             r[R_PHASE]=r[R_RETURN]; r[R_RETURN]=r[R_PICK_COUNT]=0;
-            r[R_CANCELLED]=1; return;
+            if(phase==R_SMITH || phase==R_REMOVE || (phase==R_TRANSFORM && r[R_LATENT]==R_AFTER_ENCHANT)) r[R_SKIPPED]=0;
+            return;
         }
         int pos=R_DECK+a-1;
-        if(phase==R_SMITH) level_up(r[pos]);
+        if(phase==R_SMITH) {
+            if(r[R_PICK_COUNT]>1 || r[R_SKIPPED]) {
+                int n=r[R_SKIPPED]++;
+                r[R_DECK_WORK+n]=a-1;
+                if(--r[R_PICK_COUNT]>0) return;
+                for(int i=0;i<=n;++i) level_up(r[R_DECK+r[R_DECK_WORK+i]]);
+                r[R_SKIPPED]=0;
+                complete_room();
+                return;
+            }
+            level_up(r[pos]);
+        }
         else if(phase==R_TRANSFORM) {
             if(r[R_LATENT]==R_AFTER_ENCHANT) {
                 int enchant=r[R_STAGE];
-                if(enchant==18)r[pos]|=6<<11;
-                else if(enchant==19)r[pos]|=(type(r[pos])==StrikeIronclad || type(r[pos])==DefendIronclad?11:7)<<11;
-                else if(enchant==20)r[pos]|=9<<11;
-                else if(enchant==16)r[pos]|=int(1u<<31);
-                else r[pos]|=enchant<<11;
-                if(--r[R_PICK_COUNT]<=0 || !event_targets(enchant)) {
-                    if(enchant==12)roll(100);
-                    complete_room();
+                auto apply=[&](int slot) {
+                    int p=R_DECK+slot;
+                    if(enchant==18)r[p]|=6<<11;
+                    else if(enchant==19)r[p]|=(type(r[p])==StrikeIronclad || type(r[p])==DefendIronclad?11:7)<<11;
+                    else if(enchant==20)r[p]|=9<<11;
+                    else if(enchant==16)r[p]|=int(1u<<31)|32768; // Steady and its Retain keyword
+                    else r[p]|=enchant<<11;
+                };
+                if(r[R_PICK_COUNT]>1 || r[R_SKIPPED]) {
+                    int n=r[R_SKIPPED]++;
+                    r[R_DECK_WORK+n]=a-1;
+                    if(--r[R_PICK_COUNT]>0) return;
+                    for(int i=0;i<=n;++i) apply(r[R_DECK_WORK+i]);
+                    r[R_SKIPPED]=0;
+                } else {
+                    apply(a-1);
                 }
+                if(enchant==12)roll(100);
+                complete_room();
                 return;
             }
-            if(r[R_DOLLY]) {add(r[pos]);complete_room();return;}
+            if(r[R_DOLLY]) {add(r[pos],true);complete_room();return;}
             if(r[R_LATENT]==R_AFTER_WOOD) {
                 int t=r[R_VALUE];
                 if(!card_enabled(t)) { unsupported(3,t);return; }
@@ -1335,30 +1748,10 @@ struct Route {
                 for(int k=j+1;k<3;++k)selected[k]-=selected[k]>selected[j];
                 add(2*replacement+1+(r[R_LATENT]==190 && card_kind(replacement)<=3));
             }
-            if(r[R_EVENT]==R_HOLLOW) r[R_HP]-=9;
+            if(r[R_EVENT]==R_HOLLOW) inv_event_damage(r,9);
         } else {
-            if(r[R_LATENT]==144) {
-                int c=r[pos],i=r[R_TOOTH_COUNT]++;
-                while(i && sort_key(r[R_TOOTH_CARDS+i-1])>sort_key(c)) {
-                    r[R_TOOTH_CARDS+i]=r[R_TOOTH_CARDS+i-1];--i;
-                }
-                r[R_TOOTH_CARDS+i]=c;
-            }
-            for(int j=a;j<r[R_SIZE];++j) r[R_DECK+j-1]=r[R_DECK+j];
-            r[R_DECK+--r[R_SIZE]]=0;
-            if(r[R_RETURN]==R_SHOP) {
-                if(r[R_PARASOL]){
-                    r[R_PARASOL]=0;r[R_PAID_COST]=0;++r[R_REMOVALS];
-                    r[R_PHASE]=R_SHOP;r[R_RETURN]=r[R_PICK_COUNT]=0;return;
-                }
-                if(r[R_MAW]==1 && r[R_PAID_COST])r[R_MAW]=-1;
-                r[R_GOLD]-=r[R_PAID_COST]; r[R_PAID_COST]=0; ++r[R_REMOVALS];
-                r[R_PHASE]=R_SHOP; r[R_RETURN]=r[R_PICK_COUNT]=0; return;
-            }
-            if(r[R_RETURN]==R_REWARD && r[R_GRIMOIRE]) {
-                --r[R_GRIMOIRE];
-                r[R_PHASE]=R_REWARD; r[R_RETURN]=r[R_PICK_COUNT]=0; return;
-            }
+            pick_remove(remove_phys_slot(a-1));
+            return;
         }
         if(--r[R_PICK_COUNT]<=0) complete_room();
     }
@@ -1402,7 +1795,7 @@ struct Route {
             case R_AROMA:
                 enter_selection(a?R_SMITH:R_TRANSFORM); return;
             case R_JUNGLE:
-                if(!a) r[R_HP]-=18;
+                if(!a) inv_event_lose_hp(r,18);
                 if(has(R_HAT) && !r[R_ECTOPLASM] && r[R_STOCK+1+a]) {
                     int gold=r[R_STOCK+1+a];r[R_GOLD]+=gold;inv_gold(r,gold);
                 } else gain(a?r[R_STOCK]:r[R_VALUE]);
@@ -1413,23 +1806,30 @@ struct Route {
                 break;
             case R_TABLET:
                 if(a) { if(!r[R_STAGE]) heal(20); break; }
-                if(r[R_VALUE]>=r[R_MAXHP]) { r[R_MAXHP]=1; r[R_HP]=0; break; }
-                r[R_MAXHP]-=r[R_VALUE]; r[R_HP]=min(r[R_MAXHP],r[R_HP]);
+                if(r[R_VALUE]>=r[R_MAXHP]) {
+                    if(r[R_MAXHP]>1) inv_lose_max_hp(r,r[R_MAXHP]-1);
+                    inv_event_lose_hp(r,r[R_HP]);
+                    if(r[R_HP]<=0) break;
+                    if(++r[R_STAGE]==5) break;
+                    r[R_VALUE]=r[R_STAGE]==4?r[R_MAXHP]-1:r[R_VALUE]*2;
+                    return;
+                }
+                inv_lose_max_hp(r,r[R_VALUE]);
                 upgrade_random(r[R_STAGE]==4?DECK_LIMIT:1);
                 if(++r[R_STAGE]==5) break;
                 r[R_VALUE]=r[R_STAGE]==4?r[R_MAXHP]-1:r[R_VALUE]*2;
                 return;
             case R_HOLLOW:
                 if(a) {
-                    if(targets(false)) { enter_selection(R_TRANSFORM); return; }
-                    r[R_HP]-=9; break;
+                    if(transform_targets()) { enter_selection(R_TRANSFORM); return; }
+                    inv_event_damage(r,9); break;
                 }
                 r[R_GOLD]-=r[R_VALUE]; r[R_STREAM]=R_REWARDS;
                 r[R_RPOTION]=potion_drop(); r[R_VALUE]=potion_drop();
                 r[R_PHASE]=R_REWARD; return;
             case R_BRIDGE:
                 if(a) {
-                    r[R_HP]-=r[R_VALUE]++;
+                    inv_event_damage(r,r[R_VALUE]++);
                     if(r[R_HP]>0) { bridge_card(); return; }
                     break;
                 }
@@ -1508,7 +1908,7 @@ struct Route {
                     }
                     else if(id==R_LEAFY) {
                         obtain(id);
-                        r[R_MAXHP]=max(1,r[R_MAXHP]-12);r[R_HP]=min(r[R_MAXHP],r[R_HP]);
+                        inv_lose_max_hp(r,12);
                         r[R_STREAM]=R_TRANSFORMATIONS;
                         for(int k=0;k<2;++k) for(int j=0;j<r[R_SIZE];++j) {
                             int &c=r[R_DECK+j];
@@ -1535,10 +1935,11 @@ struct Route {
                     else if(id==159) r[R_SEAL]=1;
                     else if(id==166) add(2*N_Apotheosis+1);
                     else if(id==169) bracelet();
-                    else if(id==173 || id==178 || id==191) { /* Cook or after combat victory */ }
+                    else if(id==191) route_record_reward_relic(r,6);
+                    else if(id==173 || id==178) { /* Cook or after combat victory */ }
                     else if(id==174) r[R_SAI]=1;
                     else if(id==184) {
-                        r[R_MAXHP]=max(1,r[R_MAXHP]-9);r[R_HP]=min(r[R_HP],r[R_MAXHP]);
+                        inv_lose_max_hp(r,9);
                         for(int j=0;j<3;++j) add(2*N_Wish+1);
                     }
                     else if(id==193) { enter_selection(R_REMOVE,R_MAP,2); return; }
@@ -1548,7 +1949,7 @@ struct Route {
                         int original=r[R_SIZE];
                         for(int j=0;j<original;) {
                             int t=type(r[R_DECK+j]);
-                            if(t!=StrikeIronclad && t!=DefendIronclad) {++j;continue;}
+                            if((t!=StrikeIronclad && t!=DefendIronclad) || is_ember(r[R_DECK+j])) {++j;continue;}
                             int id=roll_card(r[R_HERO],-1,0,0,0,t);
                             if(!card_enabled(id)) { unsupported(3,id);return; }
                             consume(R_DECK+j);--original;add(2*id+1);
@@ -1575,47 +1976,58 @@ struct Route {
                     r[R_COUNT]=6; r[R_BUNDLES]=1; enter_selection(R_PICK); return;
                 }
                 if(id==R_SCROLL) {
-                    r[R_STREAM]=R_REWARDS; add(reward_card(r[R_HERO],2,0,false,false));
+                    r[R_STREAM]=R_REWARDS; r[R_STOCK]=inv_augment(r,reward_card(r[R_HERO],2,0,false,false,0,false),false,false);apply_late_card_modifiers(R_STOCK,1,false);add(r[R_STOCK]);
                 }
                 if(id==R_CAPSULE) { r[R_STREAM]=R_REWARDS;r[R_RRELIC]=relic(); r[R_PHASE]=R_REWARD; return; }
                 break;
             }
             case R_REWARD:
-                if(!a) break;
-                if(a==62) {
-                    r[R_REROLL_USED]=1;
-                    offer(r[R_COUNT],r[R_REROLL_SOURCE],r[R_REROLL_ROLE],r[R_REROLL_RARITY]);
-                    return;
-                }
-                if(a==63) { gain(r[R_RETURNED_GOLD]); r[R_RETURNED_GOLD]=0; }
-                else if(a>=45) {
-                    int acquired=r[R_FAKE_RELICS+a-45];
-                    if(r[R_LATENT]==158 && acquired>0 && r[R_TOY_COUNT]<5)
-                        r[R_TOYS+r[R_TOY_COUNT]++]=acquired;
-                    if(acquired<0)gain(-acquired);else obtain(acquired);
-                    r[R_EXTRA_RELICS]&=~(1<<(a-45));
-                }
-                else if(a>=18 && r[R_POTIONS_LEFT]) {
-                    r[free_slot()]=r[R_STOCK+a-18];r[R_POTIONS_LEFT]&=~(1<<(a-18));
-                    if(!r[R_POTIONS_LEFT])r[R_COUNT]=0;
-                }
-                else if(a>=21) {add(r[R_HUNT_CARDS+a-21]);r[R_HUNT_MASK]&=~(1<<((a-21)/3));}
-                else if(a>=18) { add(r[R_EXTRA_CARDS+a-18]);r[R_QUEUED_CARDS]=0; }
-                else if(a==17) { enter_selection(R_REMOVE,R_REWARD); return; }
-                else if(a==16) { add(r[R_STOCK+3]); r[R_COUNT]=0; }
-                else if(a==15) { gain(r[R_BONUS_GOLD]);r[R_BONUS_GOLD]=0; }
-                else if(a==13) { add(r[R_RECOVERED_CARD]);r[R_RECOVERED_CARD]=0; }
-                else if(a==14) { r[free_slot()]=r[R_EXTRA_POTION];r[R_EXTRA_POTION]=0; }
-                else if(a==12) { obtain(r[R_LAVA_GIFT]); r[R_LAVA_GIFT]=0; }
-                else if(a==11) { r[free_slot()]=r[R_VALUE]; r[R_VALUE]=0; }
-                else if(a>=8) { r[R_POTION+a-8]=0; return; }
-                else if(a==1) { gain(r[R_RGOLD]); r[R_RGOLD]=0; }
-                else if(a==2) { obtain(r[R_RRELIC]); r[R_RRELIC]=0; }
-                else if(a==3) { r[free_slot()]=r[R_RPOTION]; r[R_RPOTION]=0; }
-                else {
-                    if(a==7) { if((++r[R_SACRIFICE]&1)==0) obtain(relic()); }
-                    else add(r[R_STOCK+a-4]);
-                    r[R_COUNT]=0;
+                if(r[R_PACK_ALT_MENU]) {
+                    if(!a) { r[R_PACK_ALT_MENU]=0; return; }
+                    int mode=r[R_PACK_ALT_MENU]; r[R_PACK_ALT_MENU]=0;
+                    if(mode==2) { reroll_pack(a-1); return; }
+                    sacrifice_pack(a-1);
+                } else {
+                    if(!a) break;
+                    if(a==62) {
+                        int packs=active_packs()&~r[R_PACK_REROLL_USED];
+                        if(__popc(packs)>1) r[R_PACK_ALT_MENU]=2;
+                        else if(packs) reroll_pack(__ffs(packs)-1);
+                        return;
+                    }
+                    if(a==63) { gain(r[R_RETURNED_GOLD]); r[R_RETURNED_GOLD]=0; }
+                    else if(a>=45) {
+                        int acquired=r[R_FAKE_RELICS+a-45];
+                        if(r[R_LATENT]==158 && acquired>0 && r[R_TOY_COUNT]<5)
+                            r[R_TOYS+r[R_TOY_COUNT]++]=acquired;
+                        if(acquired<0)gain(-acquired);else obtain(acquired);
+                        r[R_EXTRA_RELICS]&=~(1<<(a-45));
+                    }
+                    else if(a>=18 && (r[R_POTIONS_LEFT]&(1u<<(a-18)))) {
+                        r[free_slot()]=r[R_STOCK+a-18];r[R_POTIONS_LEFT]&=~(1<<(a-18));
+                        if(!r[R_POTIONS_LEFT])r[R_COUNT]=0;
+                    }
+                    else if(a>=21) {add(r[R_HUNT_CARDS+a-21]);r[R_HUNT_MASK]&=~(1<<((a-21)/3));}
+                    else if(a>=18) { add(r[R_EXTRA_CARDS+a-18]);r[R_QUEUED_CARDS]=0; }
+                    else if(a==17) { enter_selection(R_REMOVE,R_REWARD); return; }
+                    else if(a==16) { add(r[R_STOCK+3]); r[R_COUNT]=0; }
+                    else if(a==15) { gain(r[R_BONUS_GOLD]);r[R_BONUS_GOLD]=0; }
+                    else if(a==13) { add(r[R_RECOVERED_CARD]);r[R_RECOVERED_CARD]=0; }
+                    else if(a==14) { r[free_slot()]=r[R_EXTRA_POTION];r[R_EXTRA_POTION]=0; }
+                    else if(a==12) { obtain(r[R_LAVA_GIFT]); r[R_LAVA_GIFT]=0; }
+                    else if(a==11) { r[free_slot()]=r[R_VALUE]; r[R_VALUE]=0; }
+                    else if(a>=8) { r[R_POTION+a-8]=0; return; }
+                    else if(a==1) { gain(r[R_RGOLD]); r[R_RGOLD]=0; }
+                    else if(a==2) { obtain(r[R_RRELIC]); r[R_RRELIC]=0; }
+                    else if(a==3) { r[free_slot()]=r[R_RPOTION]; r[R_RPOTION]=0; }
+                    else if(a==7) {
+                        int packs=active_packs();
+                        if(__popc(packs)>1) { r[R_PACK_ALT_MENU]=1; return; }
+                        if(packs) sacrifice_pack(__ffs(packs)-1);
+                    } else {
+                        add(r[R_STOCK+a-4]);
+                        r[R_COUNT]=0;
+                    }
                 }
                 if(r[R_COUNT]||r[R_RGOLD]||r[R_RRELIC]||r[R_RPOTION]||r[R_VALUE]||r[R_LAVA_GIFT]||
                    r[R_HUNT_MASK]||r[R_EXTRA_RELICS]||r[R_RETURNED_GOLD]||
@@ -1652,10 +2064,11 @@ struct Route {
                 if(a==6 || a==7) {
                     if(a==7)r[435]&=~(1<<26);
                     obtain(a==6?250:251);
-                    for(int i=0;i<r[R_SIZE];++i) {
-                        int& card=r[R_DECK+i];
-                        if(a==6 && type(card)==N_ByrdonisEgg)card=2*N_ByrdSwoop+1;
-                        if(a==7 && type(card)==N_ByrdSwoop)card=2*N_GodByrd+1+upgraded(card);
+                    for(int i=0;i<r[R_SIZE];) {
+                        int card=r[R_DECK+i];
+                        if(type(card)!=(a==6?N_ByrdonisEgg:N_ByrdSwoop)){++i;continue;}
+                        consume(R_DECK+i);
+                        add(a==6?2*N_ByrdSwoop+1:2*N_GodByrd+1+upgraded(card));
                     }
                     break;
                 }
@@ -1748,7 +2161,17 @@ struct Route {
         f[93]=r[R_STAGE]-2;f[94]=r[R_VALUE];f[95]=r[R_SPHERE_FAILED];
     }
 };
+D void route_record_reward_relic(Route& r,int tag) {
+    int v=r[R_REWARD_RELIC_ORDER];
+    for(int shift=0;shift<18;shift+=3) {
+        int cur=(v>>shift)&7;
+        if(!cur){r[R_REWARD_RELIC_ORDER]=v|(tag<<shift);return;}
+        if(cur==tag)return;
+    }
+}
 D int route_fresnel(const Route& r,int c) {
-    return c && r[R_FRESNEL] && !(c&(15<<11)) && route_gains_block(c)?(c|(9<<11)):c;
+    if(!c || !r[R_FRESNEL] || (c&0xf800) || !route_gains_block(c))return c;
+    // Keep Nimble distinct from Instinct on attacks which also give block.
+    return c|((played_kind(c)==1?25:9)<<11);
 }
 #undef R_SLOW

@@ -62,12 +62,24 @@ D bool pool_can(Battle& b,int c) {
 #ifdef NATIVE_SPECIAL_CHOICES
     if(b.free_play()) return t>=40 && t<=H_WahTouch;
 #endif
-    return t>=40 && t<=H_WahTouch && ((c&(1<<28)) || b[STATE_SIZE+21]>=pool_star_cost(t));
+    return t>=40 && t<=H_WahTouch && (
+#ifdef NATIVE_INVENTORY
+        inv_star_free(c)
+#else
+        (c&(1<<28))
+#endif
+        || b[STATE_SIZE+21]>=pool_star_cost(t));
 }
 D void pool_play(Battle& b,int c,int target,int &dmg,int &block,int &repeats,int &extra,
                  int &vuln,int &weak,int &self,bool &power,bool &exhaust,bool &aoe) {
     int t=type(c),u=upgraded(c);
-    bool paid=!(c&(1<<28));
+    bool paid=!(
+#ifdef NATIVE_INVENTORY
+        inv_star_free(c)
+#else
+        (c&(1<<28))
+#endif
+    );
 #ifdef NATIVE_SPECIAL_CHOICES
     if(b.free_play()) paid=false;
 #endif
@@ -84,7 +96,7 @@ D void pool_play(Battle& b,int c,int target,int &dmg,int &block,int &repeats,int
         case H_BeamCell: dmg=3+u; vuln=1+u; break;
         case H_DoubleEnergy: b[ENERGY]=min(999,b[ENERGY]*2); exhaust=true; break;
         case H_Ftl: dmg=5+u; extra=b[PLAYED]<(3+u); break;
-        case H_GoForTheEyes: dmg=3+u; if(b[target+HITS]>0) weak=1+u; break;
+        case H_GoForTheEyes: dmg=3+u; break; // Check the intent after the hit.
         case H_Leap: block=9+3*u; break;
         case H_Skim: extra=3+u; break;
         case H_Supercritical: b[ENERGY]+=4+2*u; exhaust=true; break;

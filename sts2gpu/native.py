@@ -51,7 +51,9 @@ def _card_order():
     import re
     slugs = [re.sub(r"(?<=[A-Za-z0-9])(?=[A-Z])", "_", name).upper() for name in RUN_CARDS]
     order = sorted(slugs)
-    return "__device__ __constant__ int card_order[]={" + ",".join(str(order.index(s)) for s in slugs) + "};\n"
+    pub = sorted(RUN_CARDS)
+    return ("__device__ __constant__ int card_order[]={" + ",".join(str(order.index(s)) for s in slugs) + "};\n"
+            + "__device__ __constant__ int public_card_order[]={" + ",".join(str(pub.index(n)) for n in RUN_CARDS) + "};\n")
 PILE_CAP = 16384
 PILE_INLINE = 256
 PAGE_ROW = 1664 + 3*(PILE_INLINE-96) + PILE_INLINE
@@ -190,7 +192,7 @@ class NativeRunEnv:
         if deck is not None:
             _int("deck size", len(cards), 1, MAX_DECK)
         self.spec = (n,ascension,autoreset,max_steps,enc,tuple(cards),hp,role,inventory,relics is None,ruleset,strict)
-        self._deck = torch.tensor([*cards,*inventory[:7],int(relics is not None),*inventory[7:],RULESETS.index(ruleset),0,0,0],device=device,dtype=torch.int32)
+        self._deck = torch.tensor([*cards,*inventory[:7],int(relics is not None),*inventory[7:13],RULESETS.index(ruleset),inventory[13],0,0],device=device,dtype=torch.int32)
         self.device = self._deck.device
         self._stream = torch.cuda.current_stream(self.device)
         self.kernel = native_kernel(self.device,heroes=True,strict=strict)

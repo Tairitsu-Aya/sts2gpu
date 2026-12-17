@@ -14,8 +14,15 @@ enum DefectField {
     D_FIELDS_END=920,D_AUTO_QUEUE=AUTOPLAY_CARDS
 };
 static_assert(D_AUTO_COUNT==912 && D_AUTO_QUEUE+96<=1424, "autoplay ABI");
+D int orb_local_price(Battle& b,int c,int raw) {
+    if(type(c)==N_RocketPunch) return raw-(
+#ifdef NATIVE_NECRO
+        nc_enlightened(b,c)?min((c>>16)&255,inv_ext_read(b,c,0,255)):
+#endif
+        ((c>>16)&255));
+    return raw;
+}
 D int orb_price(Battle& b,int c,int raw,bool hand_or_play) {
-    if(type(c)==N_RocketPunch) return positive(raw-((c>>16)&255));
     // FreePowerPower only affects cards in Hand and Play, never Discard.
     if(hand_or_play && b[D_FREE_POWER] && played_kind(c)==3) return 0;
     return raw;
@@ -27,21 +34,51 @@ D int orb_replays(Battle& b,int c) {
 }
 D void orb_paid(Battle& b,int c,int amount) {
     Route r=inv_route(b);
-    if(r[I_REPLAY]) return;
-    if(played_kind(c)==3 && b[D_FREE_POWER]) --b[D_FREE_POWER];
-    if(!r[I_SKIPPED_COST]) b[D_SPENT]+=amount;
+    if(!r[I_REPLAY]) {
+        if(played_kind(c)==3 && b[D_FREE_POWER]) --b[D_FREE_POWER];
+        if(!r[I_SKIPPED_COST] && (r[I_TURN_FLAGS]&TF_PLAY_FROM_HAND)) b[D_SPENT]+=amount;
+    }
     b[D_RETURN]=0;
-    if(!amount && played_kind(c)==1) b[D_RETURN]=b[D_ZERO]++<b[D_FERAL];
+    if(!amount && played_kind(c)==1 && !r[I_COPY_ACTIVE]) {
+        if(!b[D_FERAL]) ++b[D_ZERO];
+        else if(!r[I_IN_FLIGHT]) b[D_RETURN]=b[D_ZERO]<b[D_FERAL];
+    }
+}
+D bool orb_feral_take(Battle& b,int c) {
+    int take=b[D_RETURN]; b[D_RETURN]=0;
+    if(!take || inv_route(b)[I_IN_FLIGHT]) return false;
+    ++b[D_ZERO];
+    if(b[NH]<10) {
+        if(!(b[952]&2)) c&=~I_FREE;
+        if(type(c)==N_MomentumStrike) c=(c&~(I_TEMP|I_FREE_ONCE))|I_COMBAT_ZERO;
+        for(int i=b[NH];i>0;--i) b[HAND+i]=b[HAND+i-1];
+        b[HAND]=c; ++b[NH]; b[X_BOUND]<<=1;
+#ifdef NATIVE_INVENTORY
+        inv_mark_feral(b);
+#endif
+#ifdef NATIVE_SPECIAL
+        sp_unlock_arrow(b,c);
+#endif
+        return true;
+    }
+    return false;
 }
 D void orb_choice_finished(Battle& b,int p) {
     Route r=inv_route(b);
     int c=b[D_PICK_CARD];
     if(p==I_SCAVENGE) b[D_PICK_ENERGY]+=2+upgraded(c);
     b[D_PICK_CARD]=0;
-    if(p==I_HOLOGRAM && !upgraded(c)) {
-        b[EXHAUST+b[NX]++]=c;
-        inv_exhausts(b,r,1);
-    } else b[DISCARD+b[NS]++]=c;
+    bool exhaust=effect_exhaust(b,c,(p==I_HOLOGRAM && !upgraded(c)) || (effect_kw(c)&1)) || (r[I_REPLAY]&2);
+    int resolved=inv_deferred_card(b,c);
+    if(!r[I_DELAYED]) {
+        if(exhaust) {
+            b[EXHAUST+b[NX]++]=resolved;
+            inv_exhausts(b,r,1);
+        } else final_discard(b,resolved);
+    }
+    if(inv_finish_deferred_play(b)) effect_finish_deferred(b,c);
+    if(!(b[FX_CURRENT_CARD]>>16)) ext_after_card_played(b,c);
+    inv_try_top(b);
 }
 D int orb_on_draw(Battle& b,int card) {
     if(played_kind(card)!=5) return 0;
@@ -96,7 +133,10 @@ __device__ __noinline__ void orb_passive_once(Battle& b,int j,int target) {
     int focus=inv_focus(b);
     switch(b[O_KIND+j]) {
         case ORB_LIGHT: orb_lightning(b,target,3,false); break;
-        case ORB_FROST: b[BLOCK]+=positive(2+focus); break;
+        case ORB_FROST: {
+            Route owner=inv_route(b);
+            effect_unpowered_block(b,owner,positive(2+focus));break;
+        }
         case ORB_DARK: b[O_VALUE+j]+=positive(6+focus); break;
         case ORB_PLASMA: ++b[ENERGY]; break;
         case ORB_GLASS: {
@@ -131,7 +171,10 @@ __device__ __noinline__ void orb_evoke(Battle& b,int j,int repeats) {
         int focus=inv_focus(b);
         switch(orb) {
             case ORB_LIGHT: orb_lightning(b,-1,8,true); break;
-            case ORB_FROST: b[BLOCK]+=positive(5+focus); break;
+            case ORB_FROST: {
+                Route owner=inv_route(b);
+                effect_unpowered_block(b,owner,positive(5+focus));break;
+            }
             case ORB_PLASMA: b[ENERGY]+=2; break;
             case ORB_DARK: {
                 int e=orb_target(b,true);
@@ -189,6 +232,7 @@ D void orb_essence(Battle& b) { orb_channel(b,ORB_DARK,inv_orb_capacity(b)); }
 D void orb_hurt(Battle& b) { b[O_HURT]=1; }
 D void orb_temp_focus(Battle& b,int delta) {
     if(delta<0 && inv_debuff(b,5,-delta)) return;
+    if(delta<0)b[TEMP_HYPERBEAM]-=delta;
     inv_route(b)[I_FOCUS]+=delta;
     b[O_TEMP_FOCUS]+=delta;
 }
@@ -201,12 +245,12 @@ __device__ __noinline__ void orb_power_cell(Battle& b,Route& r) {
             int c=b[DRAW+b[TOP]+i],t=type(c);
             bool innate=(upgraded(c)?card_index[t].up:card_index[t].kw)&8;
             if(innate!=group || card_index[t].cost==-2 || cost(t,upgraded(c),0)!=0) continue;
-            int pos=count++;
-            while(pos && sort_key(b[DRAW+b[TOP]+slots[pos-1]])>sort_key(c)) {
-                slots[pos]=slots[pos-1]; --pos;
-            }
-            slots[pos]=i;
+            slots[count++]=i;
         }
+        // StableShuffle first invokes List.Sort. Its three-element sorting
+        // network can swap equal copies when the third card sorts first.
+        sort_models(count,[&](int i)->int&{return slots[i];},
+            [&](int i){return b[DRAW+b[TOP]+i];},false,&b);
         Rng rng; rng.init(r.next_stream(R_COMBAT_CARD_SELECTION));
         for(int i=count-1;i>0;--i) {
             int k=rng.index(i+1),save=slots[k]; slots[k]=slots[i]; slots[i]=save;
@@ -225,26 +269,30 @@ D void orb_start(Battle& b,Route& r) {
     b[H_LIGHTNING]=0;
     if((r[R_HERO]==2 && !r[319]) || inv_has(r,118)) orb_channel(b,ORB_LIGHT,r[R_ACT2_CHOSEN]==138?3:1);
     if(inv_has(r,IR_Virus)) orb_channel(b,ORB_DARK,1);
-    if(inv_has(r,IR_PowerCell)) orb_power_cell(b,r);
+}
+D bool defer_loop(Battle&);
+D void run_loop(Battle& b) {
+    for(int i=0;i<b[O_LOOP] && b[O_COUNT] && !b.dead();++i)orb_passive(b,0,false);
 }
 D void orb_turn(Battle& b,Route& r) {
     if(b[O_HURT] && inv_has(r,IR_Emotion)) {
         for(int i=0;i<b[O_COUNT];++i) orb_passive(b,i);
     }
     b[O_HURT]=0;
-    for(int i=0;i<b[O_LOOP] && b[O_COUNT];++i) orb_passive(b,0,false);
+    if(b[O_LOOP] && !defer_loop(b))run_loop(b);
     if(b[O_DECAY] && !inv_debuff(b,5,b[O_DECAY])) r[I_FOCUS]-=b[O_DECAY];
-    if(b[O_COOLANT]) b[BLOCK]+=b[O_COOLANT]*__popc(orb_types(b));
+    if(b[O_COOLANT])effect_unpowered_block(b,r,b[O_COOLANT]*__popc(orb_types(b)));
     for(int i=0;i<b[O_COUNT];++i) if(b[O_KIND+i]==ORB_PLASMA) orb_passive(b,i);
 }
 D void orb_end(Battle& b,Route& r) {
-    if(!b[O_COUNT] && !b[O_TEMP_FOCUS]) return;
-    if(b[O_HAILSTORM] && (orb_types(b)&(1<<ORB_FROST))) inv_aoe(b,b[O_HAILSTORM]);
-    for(int i=0;i<b[O_COUNT];++i) if(b[O_KIND+i]!=ORB_PLASMA) orb_passive(b,i);
-    for(int i=0;i<b[O_SHADOW] && b[O_COUNT];++i) orb_evoke(b,b[O_COUNT]-1,1);
-    r[I_FOCUS]-=b[O_TEMP_FOCUS]; b[O_TEMP_FOCUS]=0;
-    // A passive may have broken a Burrow shield during the same end turn.
-    if(b[ENCOUNTER]==E_TunnelerWeak && b[E0+MOVE]==STUNNED) b[E0+DAMAGE]=b[E0+HITS]=0;
+    if(b[O_COUNT]) {
+        if(b[O_HAILSTORM] && (orb_types(b)&(1<<ORB_FROST))) inv_aoe(b,b[O_HAILSTORM]);
+        for(int i=0;i<b[O_COUNT];++i) if(b[O_KIND+i]!=ORB_PLASMA) orb_passive(b,i);
+        for(int i=0;i<b[O_SHADOW] && b[O_COUNT];++i) orb_evoke(b,b[O_COUNT]-1,1);
+        // A passive may have broken a Burrow shield during the same end turn.
+        if(b[ENCOUNTER]==E_TunnelerWeak && b[E0+MOVE]==STUNNED) b[E0+DAMAGE]=b[E0+HITS]=0;
+    }
+    r[I_FOCUS]-=b[O_TEMP_FOCUS]; b[O_TEMP_FOCUS]=0;b[TEMP_HOTFIX]=b[TEMP_SYNC]=b[TEMP_HYPERBEAM]=0;
 }
 D void orb_after_card(Battle& b,int c,bool power) {
     Route r=inv_route(b);
@@ -255,13 +303,8 @@ D void orb_after_card(Battle& b,int c,bool power) {
         else if(b[NX] && type(b[EXHAUST+b[NX]-1])==type(c)) { pile=EXHAUST;count=NX; }
         if(pile) {
             int& current=b[pile+b[count]-1];
-            if(type(c)==N_MomentumStrike) current|=I_FREE;
+            if(type(c)==N_MomentumStrike) current=(current&~(I_TEMP|I_FREE_ONCE))|I_COMBAT_ZERO;
             if(type(c)==N_RocketPunch) current&=~(255<<16);
-            if(b[D_RETURN] && b[NH]<10) {
-                int returning=current; --b[count];
-                for(int i=b[NH];i>0;--i) b[HAND+i]=b[HAND+i-1];
-                b[HAND]=returning; ++b[NH]; b[X_BOUND]<<=1;
-            }
         }
     }
     if(power && b[O_STORM]) {
@@ -363,7 +406,7 @@ D void orb_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
                 bool& aoe,int spend) {
     int t=type(c),u=upgraded(c);
     Route r=inv_route(b);
-    if(card_index[t].cost==-2 && inv_has(r,IR_Chemical)) spend+=2;
+    if(card_index[t].cost==-2) spend+=inv_x_bonus(b);
     power=card_kind(t)==3;
     switch(t) {
         case N_AdaptiveStrike: dmg=18+5*u; break;
@@ -372,10 +415,19 @@ D void orb_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
         case N_Compact: block=6+u; break;
         case N_CreativeAi: ++b[D_CREATIVE]; break;
         case N_EchoForm: ++b[D_ECHO]; break;
-        case N_Feral: ++b[D_FERAL]; break;
+        case N_Feral:
+#ifdef NATIVE_FINAL
+            if(!b[D_FERAL]) final_loc_add(b,1);
+#endif
+            ++b[D_FERAL]; break;
         case N_FightThrough: block=13+4*u; break;
         case N_FlakCannon: {
             int hits=defect_exhaust_status(b);
+            // CardPileCmd.Exhaust completes before the first random hit.
+            // A lethal hit must not suppress the preceding Joss Paper draws.
+            inv_exhausts(b,r,hits);
+            r[I_OLD_EXHAUST]=b[NX];
+            if(hits>1 && inv_has(r,IR_Thumbscrew)) ++hits;
             for(int i=0;i<hits && !b.dead();++i) {
                 int victim=orb_target(b,false);
                 if(victim>=0) b.hit(victim,8+3*u,b[SHRINK]);
@@ -393,7 +445,7 @@ D void orb_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
             break;
         }
         case N_GunkUp: dmg=4+u; repeats=3; break;
-        case N_HelixDrill: dmg=3+2*u; repeats=positive(b[D_SPENT]-r[I_PAID]); break;
+        case N_HelixDrill: dmg=3+2*u; repeats=positive(b[D_SPENT]-inv_energy_spent(b)); break;
         case N_Hologram: block=3+2*u; exhaust=!u; break;
         case N_Iteration: b[D_ITERATION]+=2+u; break;
         case N_MomentumStrike: dmg=11+4*u; break;
@@ -406,7 +458,7 @@ D void orb_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
             if(b[NH]>1) {
                 b[D_PICK_CARD]=c; r[I_IN_FLIGHT]=1; r[I_PROMPT]=I_SCAVENGE;
             } else {
-                if(b[NH]) { b[EXHAUST+b[NX]++]=b[HAND]; b[NH]=b[X_BOUND]=0; }
+                if(b[NH]) { b[EXHAUST+b[NX]++]=b[HAND]; b[NH]=b[X_BOUND]=0; inv_fire_exhaust(b,1); }
                 b[D_PICK_ENERGY]+=2+u;
             }
             break;
@@ -418,7 +470,7 @@ D void orb_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
         case N_TrashToTreasure: ++b[D_TRASH]; break;
         case N_Uproar: dmg=6+2*u; repeats=2; break;
         case N_WhiteNoise:
-            if(inv_generate(r,r[R_HERO],3,1,I_OPTIONS)) inv_hand(b,r,r[I_OPTIONS]|(1<<24));
+            if(inv_generate(r,r[R_HERO],3,1,I_OPTIONS)) inv_hand(b,r,inv_turn_free(r[I_OPTIONS]));
             break;
         case N_Fuel: b[ENERGY]+=1+u; break;
         case N_BallLightning: dmg=7+3*u; break;
@@ -449,7 +501,7 @@ D void orb_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
         case N_Glacier: block=6+3*u; break;
         case N_Glasswork: block=5+3*u; break;
         case N_Hailstorm: b[O_HAILSTORM]+=6+2*u; break;
-        case N_Hotfix: orb_temp_focus(b,2); exhaust=!u; break;
+        case N_Hotfix: b[TEMP_HOTFIX]+=2;orb_temp_focus(b,2); exhaust=!u; break;
         case N_Hyperbeam: dmg=24+6*u; aoe=true; break;
         case N_IceLance: dmg=19+5*u; break;
         case N_LightningRod: block=4+3*u; b[O_ROD]+=2; break;
@@ -467,7 +519,7 @@ D void orb_play(Battle& b,int c,int target,int& dmg,int& block,int& repeats,
         case N_Shatter: dmg=7+4*u; aoe=true; exhaust=true; break;
         case N_Spinner: if(u) orb_channel(b,ORB_GLASS,1); ++b[O_SPINNER]; break;
         case N_Storm: b[O_STORM]+=1+u; break;
-        case N_Synchronize: orb_temp_focus(b,(1+u)*__popc(orb_types(b))); break;
+        case N_Synchronize: {int n=(1+u)*__popc(orb_types(b));b[TEMP_SYNC]+=n;orb_temp_focus(b,n);break;}
         case N_Tempest: orb_channel(b,ORB_LIGHT,spend+u); break;
         case N_TeslaCoil: dmg=3+u; break;
         case N_Thunder: b[O_THUNDER]+=8+3*u; break;
@@ -493,14 +545,29 @@ D void orb_after(Battle& b,int c,int e) {
     if(b.dead() || !b[HP]) return;
     Route r=inv_route(b);
     switch(type(c)) {
-        case N_AdaptiveStrike: defect_generate_discard(b,c|I_FREE,1); break;
+        case N_AdaptiveStrike: {
+            defect_generate_discard(b,inv_adaptive_clone(b,c),1);
+            break;
+        }
         case N_BoostAway: defect_generate_discard(b,2*Dazed+1,1); break;
         case N_FightThrough: defect_generate_discard(b,2*H_Wound+1,2); break;
         case N_GunkUp: defect_generate_discard(b,2*H_Slimed+1,1); break;
-        case N_Compact:
-            for(int j=0;j<b[NH];++j)
-                if(played_kind(b[HAND+j])==5) b[HAND+j]=2*N_Fuel+1+upgraded(c);
+        case N_Compact: {
+            // Batch Transform records each index *at removal*, then inserts
+            // replacements in ascending index order into the remaining hand.
+            int positions[10],n=0,kept=0;
+            for(int j=0;j<b[NH];++j) {
+                int card=b[HAND+j];
+                if(played_kind(card)==5)positions[n++]=kept;
+                else b[HAND+kept++]=card;
+            }
+            for(int j=0;j<n;++j) {
+                for(int i=kept++;i>positions[j];--i)b[HAND+i]=b[HAND+i-1];
+                b[HAND+positions[j]]=2*N_Fuel+1+upgraded(c);
+                inv_generated(b,b[HAND+positions[j]],true);
+            }
             break;
+        }
         case N_AllForOne: {
             // AllForOne attempts every qualifying move, including after
             // Hand fills. Overflow re-enters the back of Discard in order.
@@ -508,8 +575,11 @@ D void orb_after(Battle& b,int c,int e) {
             PileWork extra{b};
             for(int j=0;j<b[NS];++j) {
                 int h=b[DISCARD+j],t=type(h);
-                if(card_index[t].cost!=-2 && played_kind(h)>=1 && played_kind(h)<=3 &&
+                if(card_index[t].cost>=0 && played_kind(h)>=1 && played_kind(h)<=3 &&
                    !b.price(h,false)) {
+#ifdef NATIVE_SPECIAL
+                    sp_unlock_arrow(b,h);
+#endif
                     if(b[NH]<10)b[HAND+b[NH]++]=h;
                     else extra[overflow++]=h;
                 } else b[DISCARD+count++]=h;
@@ -518,21 +588,30 @@ D void orb_after(Battle& b,int c,int e) {
             b[NS]=count; break;
         }
         case N_Hologram:
-            if(b[NS]==1 && b[NH]<10) { b[HAND+b[NH]++]=b[DISCARD]; b[NS]=0; }
+            if(b[NS]==1 && b[NH]<10) {
+                int moved=b[DISCARD]; b[HAND+b[NH]++]=moved; b[NS]=0;
+#ifdef NATIVE_SPECIAL
+                sp_unlock_arrow(b,moved);
+#endif
+            }
             else if(b[NS]>1) {
                 r[I_IN_FLIGHT]=1; r[I_PROMPT]=I_HOLOGRAM; r[I_PAGE]=0; b[D_PICK_CARD]=c;
             }
             break;
         case N_Scrape: {
-            int old=b[NH]; b.draw(4+upgraded(c));
+            int old=b[NH]; b.draw(4+upgraded(c));int start=b[NS];
             int kept=old;
             for(int j=old;j<b[NH];++j) {
                 int h=b[HAND+j];
-                if(card_index[type(h)].cost==-2 || b.price(h)!=0) {
-                    b[DISCARD+b[NS]++]=h; inv_discard(b);
+                if(card_index[type(h)].cost<0 || b.price(h)!=0) {
+                    b[DISCARD+b[NS]++]=h;
+#ifdef NATIVE_SPECIAL
+                    sp_unlock_arrow(b,h);
+#endif
+                    inv_discard(b);
                 } else b[HAND+kept++]=h;
             }
-            b[NH]=kept; break;
+            b[NH]=kept; b[518]+=b[NS]-start;inv_redraw_sly(b,start,0);break;
         }
         case N_Synthesis: ++b[D_FREE_POWER]; break;
         case N_Uproar: defect_uproar(b,c); break;

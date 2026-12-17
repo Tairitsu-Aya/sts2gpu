@@ -5,11 +5,12 @@ enum NecroState {
     NC_ETH=1152, NC_BORROW, NC_CALCIFY, NC_COUNTDOWN, NC_DANSE, NC_DOOM_TURN,
     NC_DEMESNE, NC_DEVOUR, NC_FRIENDSHIP, NC_HAUNT, NC_LETHALITY, NC_DEATH_COUNT,
     NC_MASTERY, NC_SURGE, NC_SELF_DOOM, NC_PAGESTORM, NC_REAPER, NC_SENTRY, NC_SHROUD,
-    NC_SPIRIT, NC_VEIL, NC_ACTIVE, NC_ATTACKS, NC_OLD_OSTY, NC_MAX_OSTY, NC_OSTY_SYNC,
+    NC_SPIRIT, NC_VEIL, NC_ACTIVE, NC_ATTACKS, NC_OSTY_PRESENT, NC_MAX_OSTY, NC_OSTY_SYNC,
     NC_HIT_TOTAL, NC_UNPAID, NC_CHOICE, NC_CHOOSE_LEFT, NC_FLESH, NC_EARLY,
-    NC_SIC=1184, NC_OBLIVION=1190, NC_PRIMED=1196, NC_HANG=1202, NC_HP_OLD=1208,
-    NC_GRAVE=1214, NC_DEBILITATE=1220, NC_CHOICE_CARD=1226, NC_SCRATCH=1230,
-    NC_PENDING, NC_CANDIDATES, NC_CALL_VOID, NC_SPENT, NC_DEBUFFS, NC_FROM_HAND, NC_PAGE
+    NC_SIC=1184, NC_OBLIVION=1190, NC_PRIMED=1196, NC_HANG=1202,
+    NC_EXTRA_SLOW=1214, NC_DEBILITATE=1220, NC_CHOICE_CARD=1226, NC_SCRATCH=1230,
+    NC_PENDING, NC_CANDIDATES, NC_CALL_VOID, NC_SPENT, NC_DEBUFFS, NC_FROM_HAND, NC_PAGE,
+    NC_GENERATORS, NC_BIRTH=1240 // sixteen packed pairs of death counts, indexed by Melancholy handle
 };
 enum NecroPrompt { NC_TAKE_DISCARD=1,NC_ETHEREAL,NC_RETAIN,NC_CLEANSE,NC_SEANCE,NC_TRANSFIGURE };
 
@@ -142,7 +143,7 @@ D bool temporary_sly(Battle& b,int c) {
     int h=replay_handle(c);
     if(!h)return false;
     int row=replay_row(b,type(c),h);
-    return row>=0 && b[row]<0;
+    return row>=0 && (b[row]<0 || (b[row]&REPLAY_MASTER_SLY)!=0);
 }
 D bool card_sly(Battle& b,int c) {
     return (effect_kw(c)&32) || (c&(1<<22)) || temporary_sly(b,c);
@@ -151,8 +152,15 @@ D int replay_record(Battle& b,int c) {
     int h=replay_handle(c);
     if(!h)return 0;
     int row=replay_row(b,type(c),h);
-    return row<0?0:b[row]&65535;
+    return row<0?0:b[row]&1023;
 }
+D bool nc_enlightened(Battle& b,int c) {
+    int h=replay_handle(c);
+    if(!h)return false;
+    int row=replay_row(b,type(c),h);
+    return row>=0 && (b[row]&(1<<12))!=0;
+}
+D int nc_max_osty(Battle& b) {return b[NC_MAX_OSTY];}
 // The 16 words between the timed bomb bitsets and the replay table
 // store a 16-bit growth baseline for each physical Claw handle.
 enum { CLAW_BIRTH=1520 };
@@ -172,17 +180,35 @@ D u64 replay_sort_value(Battle& b,int c,int k) {
     int record=replay_record(b,c), priced=record>>2;
     int extra=(c&(I_TEMP|I_FREE|I_FREE_ONCE))?0:priced;
     int copies=priced+(record&3);
+    int cost_key=type(c)==N_DingyDagger ? ((k>>8)&7)+extra : inv_sort_cost(b,c);
     // A common field layout is essential across models. Damage is only
     // a final tiebreaker for equal model, upgrade, enchantment and cost.
     unsigned detail=type(c)==N_Claw ? 65535-claw_birth(b,c) : (k&255);
-    return (u64(k>>11)<<46)|(u64(((k>>8)&7)+extra)<<31)|(u64(copies)<<16)|detail;
+    return (u64(k>>11)<<46)|(u64(cost_key)<<31)|(u64(copies)<<16)|detail;
 }
 D int necro_replays(Battle& b,int c) {return replay_record(b,c)>>2;}
+D int death_baseline(Battle& b,int h) {
+    return (unsigned(b[NC_BIRTH+h/2])>>(16*(h&1)))&65535;
+}
+D void set_death_baseline(Battle& b,int h,int count) {
+    if(!h || count>65535){b[X_CAPACITY]=60000+__LINE__;return;}
+    int& pair=b[NC_BIRTH+h/2],shift=16*(h&1);
+    pair=int((unsigned(pair)&~(65535u<<shift))|(unsigned(count)<<shift));
+}
+D void nc_reset_melancholy_baseline(Battle& b,int& c) {
+    if(!b[NC_DEATH_COUNT]) return;
+    add_card_replay(b,c,0);
+    int h=replay_handle(c);
+    if(h && !b[X_CAPACITY]) set_death_baseline(b,h,b[NC_DEATH_COUNT]);
+}
+D void necro_death(Battle& b) {++b[NC_DEATH_COUNT];}
 __device__ __noinline__ void add_card_replay(Battle& b,int& c,int increase) {
     int t=type(c),h=replay_handle(c),v=replay_record(b,c);
+    int old_h=h,old_row=old_h?replay_row(b,t,old_h):-1;
+    int old_flags=old_row>=0?(b[old_row]&(63<<10)):0;
     bool previously_sly=temporary_sly(b,c);
-    int birth=t==N_Claw?claw_birth(b,c):0;
-    if(v+increase>65535){b[X_CAPACITY]=60000+__LINE__;return;}
+    int birth=t==N_Claw?claw_birth(b,c):t==N_Melancholy?death_baseline(b,h):0;
+    if(v+increase>1023){b[X_CAPACITY]=60000+__LINE__;return;}
     // A generated physical copy may share the same tag. Split only on write.
     if(h)for(int pile=0;pile<4 && h;++pile) {
         int base=pile==0?HAND:pile==1?DRAW+b[TOP]:pile==2?DISCARD:EXHAUST;
@@ -204,34 +230,55 @@ __device__ __noinline__ void add_card_replay(Battle& b,int& c,int increase) {
         }
         if(!h){b[X_CAPACITY]=60000+__LINE__;return;}
         c=assign_handle(c,h);
+        if(old_h && h!=old_h) inv_clone_card_ext(b,t,old_h,h);
         if(t==N_Claw)set_claw_birth(b,h,birth);
+        if(t==N_Melancholy)set_death_baseline(b,h,birth);
     }
     int row=replay_row(b,t,h);
     if(row<0){b[X_CAPACITY]=60000+__LINE__;return;}
-    b[row]=int((unsigned((t<<5)|h)<<16)|unsigned(v+increase)|(unsigned(previously_sly)<<31));
+    b[row]=int((unsigned((t<<5)|h)<<16)|unsigned(old_flags)|unsigned(v+increase)|(unsigned(previously_sly)<<31));
 }
-D int generated_attack(Battle& b,int c) {
+D void nc_set_master_sly(Battle& b,int& c) {
+    add_card_replay(b,c,0);
+    if(!b[X_CAPACITY]) {
+        int row=replay_row(b,type(c),replay_handle(c));
+        if(row>=0)b[row]|=REPLAY_MASTER_SLY;
+    }
+}
+D int generated_card(Battle& b,int c) {
     // New instances do not inherit increases earned before creation.
     if(type(c)==N_Claw && b[C_CLAW] && !replay_handle(c)) {
         add_card_replay(b,c,0);
         if(!b[X_CAPACITY])set_claw_birth(b,replay_handle(c),b[C_CLAW]);
     }
+    if(type(c)==N_Melancholy && b[NC_DEATH_COUNT] && !replay_handle(c)) {
+        add_card_replay(b,c,0);
+        if(!b[X_CAPACITY])set_death_baseline(b,replay_handle(c),b[NC_DEATH_COUNT]);
+    }
     return c;
 }
-D int necro_cost(Battle& b,int c,int raw) {
+D int necro_local_cost(Battle& b,int c,int raw) {
     int t=type(c);
     if(card_index[t].cost>=0) raw+=necro_replays(b,c);
-    if(t==N_BansheesCry) raw=positive(raw-2*b[NC_ETH]);
+    // A later absolute cost supersedes reductions that happened earlier.
+    // necro_after applies subsequent Ethereal reductions to that override.
+    if(t==N_BansheesCry && !(c&(I_TEMP|I_FREE_ONCE)))raw-=2*b[NC_ETH];
     if(t==N_Flatten && b[C_OSTY_ATTACKS]) raw=0;
-    if(t==N_Melancholy) raw=positive(raw-b[NC_DEATH_COUNT]);
-    if(b[NC_VEIL] && (effect_kw(c)&2)) return 0;
-    return raw+b[NC_BORROW];
+    if(t==N_Melancholy) raw-=b[NC_DEATH_COUNT]-death_baseline(b,replay_handle(c));
+    return raw;
+}
+D int necro_cost(Battle& b,int c,int raw,bool hand_or_play) {
+    int t=type(c);
+    if(card_index[t].cost!=-2) raw+=b[NC_BORROW];
+    if(hand_or_play && b[NC_VEIL] && (effect_kw(c)&2)) return 0;
+    return raw;
 }
 D int necro_drawn(Battle& b,int c) {
     return (effect_kw(c)&2)?b[NC_PAGESTORM]:0;
 }
 D void nc_sync_pet(Battle& b) {
     int now=b[H_OSTY_HP], previous=b[NC_OSTY_SYNC];
+    if(now>0 || previous>0)b[NC_OSTY_PRESENT]=1;
     if(now<=0) b[NC_MAX_OSTY]=0;
     else if(previous<=0) b[NC_MAX_OSTY]=now;
     else if(now>previous) b[NC_MAX_OSTY]+=now-previous;
@@ -251,31 +298,41 @@ D void nc_spur(Battle& b,int u) {
 D void nc_reaction(Battle& b,int e,int amount,bool bypass) {
     if(amount<=0 || !b[e+LIFE]) return;
     int loss=bypass?amount:positive(amount-b[e+SHIELD]);
+    bool broke_block=!bypass && b[e+SHIELD]>0 && amount>=b[e+SHIELD];
     if(b[ENCOUNTER]>=20) {
         loss=ext_cap_loss(b,e,loss,true);
         ext_track_loss(b,e,loss);
     }
     if(!bypass) b[e+SHIELD]=positive(b[e+SHIELD]-amount);
     b[e+LIFE]=positive(b[e+LIFE]-loss);
+    bool fatal_hit=!b[e+LIFE];
+    if(fatal_hit) {necro_death(b);hero_after_hit(b,e,true);}
     if(b[ENCOUNTER]>=9) ext_unpowered(b,e);
+    if(broke_block && b[e+LIFE]) inv_broke_block(b,e);
+    if(fatal_hit) inv_on_death(b);
     if(!b[e+LIFE]) {
         if(b[ENCOUNTER]>=20 && ext_preserve_dead(b,e)) return;
         if(b[e+KIND]==M_ShrinkerBeetle) b[SHRINK]=0;
         for(int i=1;i<11;++i)b[e+i]=0;
     } else if(loss && b[e+LIFE]<=b[e+PLOW]) {
-        b[e+PLOW]=b[e+POWER]=0;b[e+MOVE]=STUNNED;
+        b[e+PLOW]=b[e+POWER]=0;
+        if(b.inv)b.inv[u64(404+fx_slot(e))*b.n]=0;
+        b[TEMP_LOSS+fx_slot(e)]=b[TEMP_LOSS_HIGH+fx_slot(e)]=0;
+        b[e+MOVE]=STUNNED;
+        b[e+DAMAGE]=b[e+HITS]=0;
     }
 }
-D void nc_doom(Battle& b,int e,int amount) {
+D void nc_doom(Battle& b,int e,int amount,bool card_sourced) {
     if(amount<=0 || !b[e]) return;
     Route r=inv_route(b);
     int slot=fx_slot(e);
     if(inv_artifact(b,slot)) return;
-    r[I_DOOM+slot]+=amount;
+    r[I_DOOM+slot]+=inv_debuff_value(b,amount,card_sourced);
     b[NC_DOOM_TURN]=1;
-    b[BLOCK]+=b[NC_SHROUD];
+    effect_unpowered_block(b,r,b[NC_SHROUD]);
     if(b[NC_FLESH]) nc_reaction(b,e,b[NC_FLESH],false);
 }
+D void nc_doom(Battle& b,int e,int amount) { nc_doom(b,e,amount,true); }
 D int nc_random_target(Battle& b) {
     int mask=effect_live(b);
     if(!mask) return -1;
@@ -288,14 +345,14 @@ D int nc_random_target(Battle& b) {
     }
     return -1;
 }
-D int nc_debuff_stacks(Battle& b,int e) {
-    Route r=inv_route(b);
-    int j=fx_slot(e);
-    return b[e+EXPOSED]+b[e+WEAK]+r[I_POISON+j]+positive(-b[e+POWER]);
+// AfterPowerAmountChanged runs once for each non-temporary debuff,
+ // including a strength reduction that leaves the target above zero.
+D void nc_debuff_applied(Battle& b,int e) {
+    if(b[NC_FLESH] && b[e] && b[HP])nc_reaction(b,e,b[NC_FLESH],false);
 }
 D void necro_pet_loss(Battle& b,int amount) {
     if(!amount) return;
-    if(!b[H_OSTY_HP]) ++b[NC_DEATH_COUNT];
+    if(!b[H_OSTY_HP])necro_death(b);
     nc_sync_pet(b);
     if(b[NC_MASTERY]) {
         // A replacement summoned by this reaction was never a target.
@@ -315,7 +372,7 @@ D int necro_attack(Battle& b,int e,int base) {
 }
 D void necro_hit(Battle& b,int e,int total) {
     b[NC_HIT_TOTAL]+=total;
-    if(b[NC_REAPER] && total>0) nc_doom(b,e,total*b[NC_REAPER]);
+    if(b[NC_REAPER] && total>0) nc_doom(b,e,total*b[NC_REAPER],false);
 }
 D void nc_osty_hit(Battle& b,int e) {
     if(b[H_OSTY_ATTACK]) b[H_OSTY_HP]+=b[NC_SIC+fx_slot(e)];
@@ -341,54 +398,63 @@ D int nc_osty_count(Battle& b) {
     }
     return n;
 }
-D void necro_start(Battle& b) { nc_sync_pet(b); }
+D void necro_start(Battle& b) { b[NC_OSTY_PRESENT]=0;nc_sync_pet(b); }
+enum DrawGenerator { GEN_SENTRY=1, GEN_VOID, GEN_HELLO };
+D void hello_world_draw(Battle&);
+D void register_generator(Battle& b,int kind) {
+    // BeforeHandDraw listeners retain their original position when stacked.
+    for(int shift=0;shift<6;shift+=2) {
+        int old=(b[NC_GENERATORS]>>shift)&3;
+        if(old==kind)return;
+        if(!old){b[NC_GENERATORS]|=kind<<shift;return;}
+    }
+}
 D void necro_predraw(Battle& b) {
-    if(b[NC_SENTRY]) effect_make(b,2*N_SweepingGaze+1,HAND,b[NC_SENTRY]);
-    for(int j=0;j<b[NC_CALL_VOID] && !b.dead();++j) {
-        Route r=inv_route(b);
-        if(inv_generate(r,r[R_HERO],0,1,1016))
-            effect_make(b,r[1016]|(1<<30),HAND,1);
+    for(int order=b[NC_GENERATORS];order;order>>=2) {
+        int kind=order&3;
+        if(kind==GEN_SENTRY)effect_make(b,2*N_SweepingGaze+1,HAND,b[NC_SENTRY]);
+        if(kind==GEN_HELLO)hello_world_draw(b);
+        if(kind==GEN_VOID)for(int j=0;j<b[NC_CALL_VOID] && !b.dead();++j) {
+            Route r=inv_route(b);
+            if(inv_generate(r,r[R_HERO],0,1,1016))
+                effect_make(b,r[1016]|(1<<30),HAND,1);
+        }
     }
 }
 D void necro_turn(Battle& b) {
     b[NC_ATTACKS]=b[NC_DOOM_TURN]=0;
-    for(int j=0;j<6;++j) b[NC_DEBILITATE+j]=positive(b[NC_DEBILITATE+j]-1);
     b[ENERGY]+=b[NC_DEMESNE]+b[NC_FRIENDSHIP];
     if(b[NC_DEMESNE]) b.draw(b[NC_DEMESNE]);
     if(b[NC_COUNTDOWN]) {
         int e=nc_random_target(b);
         if(e>=0) nc_doom(b,e,b[NC_COUNTDOWN]);
     }
-    if(b[NC_SURGE]) { b[NC_SELF_DOOM]+=b[NC_SURGE];b[BLOCK]+=b[NC_SHROUD];b[NC_DOOM_TURN]=1; }
+    if(b[NC_SURGE]) { b[NC_SELF_DOOM]+=b[NC_SURGE];Route owner=inv_route(b);effect_unpowered_block(b,owner,b[NC_SHROUD]);b[NC_DOOM_TURN]=1; }
     nc_sync_pet(b);
 }
 D void necro_end(Battle& b) {
-    if(b[NC_SELF_DOOM]>=b[HP]) b[HP]=0;
     b[NC_BORROW]=0;
     for(int k=0;k<4;++k) {
         int p=k==0?HAND:k==1?DRAW+b[TOP]:k==2?DISCARD:EXHAUST;
         for(int j=0;j<b[NH+k];++j) if(type(b[p+j])==N_Fetch) b[p+j]&=~(1<<16);
     }
     for(int i=0;i<6;++i) {
-        b[NC_SIC+i]=b[NC_OBLIVION+i]=0;
+        b[NC_OBLIVION+i]=0;
     }
 }
 D void necro_before(Battle& b,int c,int e) {
     nc_sync_pet(b);
     b[NC_ACTIVE]=type(c);
     b[NC_HIT_TOTAL]=0;
-    b[NC_SPENT]=inv_route(b)[I_PAID];
-    if(b[NC_FLESH]) {
-        for(int j=0;j<6;++j) b[NC_GRAVE+j]=nc_debuff_stacks(b,enemy_slot(j));
-    }
+    Route owner=inv_route(b);
+    b[NC_SPENT]=owner[I_PAID];
     if(effect_kw(c)&2) {
         if(b[NC_VEIL]) --b[NC_VEIL];
-        b[BLOCK]+=b[NC_SPIRIT];
+        effect_unpowered_block(b,owner,b[NC_SPIRIT]);
     }
-    if(b[NC_DANSE] && b[NC_SPENT]>=2) b[BLOCK]+=b[NC_DANSE];
+    if(b[NC_DANSE] && b[NC_SPENT]>=2) effect_unpowered_block(b,owner,b[NC_DANSE]);
     for(int j=0;j<6;++j) {
         b[NC_PRIMED+j]=b[NC_OBLIVION+j];
-        b[NC_HP_OLD+j]=b[enemy_slot(j)];
     }
 }
 D void necro_after(Battle& b,int c,int e) {
@@ -402,12 +468,12 @@ D void necro_after(Battle& b,int c,int e) {
             int base=pile==0?HAND:pile==1?DRAW+b[TOP]:pile==2?DISCARD:EXHAUST;
             for(int i=0;i<b[NH+pile];++i) {
                 int& h=b[base+i];
-                if(type(h)!=N_BansheesCry || !(h&I_FREE_ONCE) || !(h&I_TEMP))continue;
-                h=(h&~I_TEMP)|(max(1,((h&I_TEMP)>>24)-2)<<24);
+                if(type(h)!=N_BansheesCry) continue;
+                inv_reduce_cost_step(b,h,2);
             }
         }
     }
-    b[NC_ATTACKS]+=card_kind(t)==1;
+    b[NC_ATTACKS]+=played_kind(c)==1;
     if(b[NC_CHOICE]) {
         // Separate the resolving card from the candidates. The owner commits
         // it to discard only once all mandatory choices are complete.
@@ -416,16 +482,15 @@ D void necro_after(Battle& b,int c,int e) {
             --b[NS];b[NC_PENDING]=c;
         }
     }
-    if((t==N_Fetch || t==N_TheScythe) && !b.dead()) {
-        int add=t==N_Fetch?1:5+2*upgraded(c);
-        if(t==N_Fetch && b[NS] && b[DISCARD+b[NS]-1]==c) b[DISCARD+b[NS]-1]|=1<<16;
-        if(t==N_TheScythe && b[NX] && b[EXHAUST+b[NX]-1]==c)
-            b[EXHAUST+b[NX]-1]+=add<<16;
+    if(t==N_Fetch && !b.dead()) {
+        if(b[NS] && b[DISCARD+b[NS]-1]==c) b[DISCARD+b[NS]-1]|=1<<16;
     }
     if(b[NC_SPENT]>=2 && !b.dead()) {
         for(int i=0;i<b[NS] && b[NH]<10;) {
             if(type(b[DISCARD+i])!=N_RightHandHand) { ++i;continue; }
-            b[HAND+b[NH]++]=effect_remove(b,DISCARD,NS,i);
+            int moved=effect_remove(b,DISCARD,NS,i);
+            b[HAND+b[NH]++]=moved;
+            sp_unlock_arrow(b,moved);
         }
     }
     if(t==N_Soul) {
@@ -437,10 +502,7 @@ D void necro_after(Battle& b,int c,int e) {
     }
     for(int j=0;j<6;++j) {
         int dst=enemy_slot(j);
-        if(b[NC_PRIMED+j]) nc_doom(b,dst,b[NC_PRIMED+j]);
-        if(b[NC_FLESH] && ext_target(b,dst) && nc_debuff_stacks(b,dst)>b[NC_GRAVE+j])
-            nc_reaction(b,dst,b[NC_FLESH],false);
-        if(b[NC_HP_OLD+j] && !b[dst]) ++b[NC_DEATH_COUNT];
+        if(b[NC_PRIMED+j]) nc_doom(b,dst,b[NC_PRIMED+j],false);
     }
     nc_sync_pet(b);
 }
@@ -488,10 +550,19 @@ D void nc_finish_choice(Battle& b) {
     if(b[NC_PENDING]) {
         int c=b[NC_PENDING];b[NC_PENDING]=0;
         inv_finish_attack_selection(b,c);
-        if((effect_kw(c)&1) || (b[C_CORRUPTION] && played_kind(c)==2)) {
-            b[EXHAUST+b[NX]++]=c;
-            Route owner=inv_route(b);inv_exhausts(b,owner,1);
-        } else final_discard(b,c);
+        Route owner=inv_route(b);
+        bool exhaust=effect_exhaust(b,c,effect_kw(c)&1) || (owner[I_REPLAY]&2);
+        c=inv_deferred_card(b,c);
+        if(!owner[I_DELAYED] && !orb_feral_take(b,c)) {
+            if(exhaust) {
+                b[EXHAUST+b[NX]++]=c;
+                inv_exhausts(b,owner,1);
+            } else final_discard(b,c);
+        }
+        if(played_kind(c)==1) skill_calamity(b);
+        if(inv_finish_deferred_play(b)) effect_finish_deferred(b,c);
+        if(!(b[FX_CURRENT_CARD]>>16)) ext_after_card_played(b,c);
+        inv_try_top(b);
     }
 }
 D void necro_select(Battle& b,int a) {
@@ -500,14 +571,15 @@ D void necro_select(Battle& b,int a) {
     a+=60*b[NC_PAGE];
     if(kind==NC_TAKE_DISCARD) {
         if(!a || a>b[NS] || b[NH]>=10) { b[X_CAPACITY]=60000+__LINE__;return; }
-        b[HAND+b[NH]++]=effect_remove(b,DISCARD,NS,a-1);--b[NC_CANDIDATES];
+        int moved=effect_remove(b,DISCARD,NS,a-1);
+        b[HAND+b[NH]++]=moved;sp_unlock_arrow(b,moved);--b[NC_CANDIDATES];
     } else if(kind==NC_TRANSFIGURE) {
         add_card_replay(b,b[HAND+a-1],4);
     } else if(kind==NC_SEANCE || kind==NC_CLEANSE) {
         int i=nc_draw_index(b,a-1);
         if(i<0 || i>=b[ND]) { b[X_CAPACITY]=60000+__LINE__;return; }
-        if(kind==NC_SEANCE) b[DRAW+b[TOP]+i]=2*N_Soul+1;
-        else b[EXHAUST+b[NX]++]=effect_remove(b,DRAW+b[TOP],ND,i);
+        if(kind==NC_SEANCE) { b[DRAW+b[TOP]+i]=2*N_Soul+1; inv_generated(b,b[DRAW+b[TOP]+i],true); }
+        else { int ex=effect_remove(b,DRAW+b[TOP],ND,i);b[EXHAUST+b[NX]++]=ex;sp_unlock_arrow(b,ex);inv_fire_exhaust(b,1); }
     } else {
         b[HAND+a-1]|=kind==NC_ETHEREAL?(1<<30):int(1u<<31);
     }
@@ -543,7 +615,7 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
                 int k=enemy_slot(j);
                 if(ext_target(b,k)) nc_pet_hit(b,k,value);
             }
-            ++b[C_OSTY_ATTACKS];
+            ++b[C_OSTY_ATTACKS];inv_on_osty_attack(b);
             if(t==N_BoneShards) {
                 effect_block(b,c,value);
                 int loss=b[H_OSTY_HP];b[H_OSTY_HP]=0;necro_pet_loss(b,loss);
@@ -554,7 +626,9 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         }
         case N_BorrowedTime:b[ENERGY]+=4+2*u;++b[NC_BORROW];break;
         case N_Calcify:b[NC_CALCIFY]+=4+2*u;break;
-        case N_CallOfTheVoid:++b[NC_CALL_VOID];break;
+        case N_CallOfTheVoid:
+            register_generator(b,GEN_VOID);
+            ++b[NC_CALL_VOID];break;
         case N_Cleanse:b[H_OSTY_HP]+=3+2*u;nc_pick(b,NC_CLEANSE);break;
         case N_Countdown:b[NC_COUNTDOWN]+=6+3*u;break;
         case N_DanseMacabre:b[NC_DANSE]+=4+2*u;break;
@@ -563,12 +637,12 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             break;
         case N_Debilitate:
             b.hit(e,10+2*u,b[SHRINK]);
-            if(b[e] && !inv_artifact(b,slot))b[NC_DEBILITATE+slot]+=2+u;
+            if(b[e] && !inv_artifact(b,slot)){b[NC_DEBILITATE+slot]+=inv_debuff_value(b,2+u);nc_debuff_applied(b,e);}
             break;
         case N_Demesne:++b[NC_DEMESNE];break;
         case N_DevourLife:b[NC_DEVOUR]+=1+u;break;
         case N_Dirge:{
-            int count=spend+2*inv_has(r,IR_Chemical);
+            int count=spend+inv_x_bonus(b);
             b[H_OSTY_HP]+=count*(3+u);
             effect_make(b,2*N_Soul+1+u,DRAW,count);break;
         }
@@ -602,7 +676,7 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_ForbiddenGrimoire: ++r[R_GRIMOIRE];break;
         case N_Fetch:case N_RightHandHand:case N_Snap:
             if(b[H_OSTY_HP]){
-                nc_pet_hit(b,e,t==N_Fetch?3+3*u:t==N_Snap?7+3*u:4+2*u);++b[C_OSTY_ATTACKS];
+                nc_pet_hit(b,e,t==N_Fetch?3+3*u:t==N_Snap?7+3*u:4+2*u);++b[C_OSTY_ATTACKS];inv_on_osty_attack(b);
                 if(t==N_Fetch)extra=!(c&(1<<16));
             }
             if(t==N_Snap)nc_pick(b,NC_RETAIN);
@@ -612,9 +686,11 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
                 int target=t==N_SweepingGaze?nc_random_target(b):e;
                 int amount=t==N_Flatten?12+4*u:t==N_Protector?10+5*u+b[NC_MAX_OSTY]:
                     t==N_Squeeze?25+5*u+(5+u)*nc_osty_count(b):t==N_SicEm?5+u:10+5*u;
-                if(target>=0){nc_pet_hit(b,target,amount);++b[C_OSTY_ATTACKS];}
+                if(target>=0){nc_pet_hit(b,target,amount);++b[C_OSTY_ATTACKS];inv_on_osty_attack(b);}
             }
-            if(t==N_SicEm && b[e] && !inv_artifact(b,slot)) b[NC_SIC+slot]+=3+u;
+            if(t==N_SicEm && b[e] && !inv_artifact(b,slot)) {
+                b[NC_SIC+slot]+=inv_debuff_value(b,3+u);nc_debuff_applied(b,e);
+            }
             break;
         }
         case N_Friendship:b[STR]-=2-u;++b[NC_FRIENDSHIP];break;
@@ -622,7 +698,7 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_Hang:
             b.hit(e,10+3*u,b[SHRINK]);
             if(b[e] && !inv_artifact(b,slot)) {
-                int& old=b[NC_HANG+slot];old=min(999999999,old+max(2,old));
+                int& old=b[NC_HANG+slot];old=min(999999999,old+inv_debuff_value(b,max(2,old)));nc_debuff_applied(b,e);
             }
             break;
         case N_Haunt:b[NC_HAUNT]+=7+2*u;break;
@@ -630,13 +706,47 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_Melancholy:block=13+4*u;break;
         case N_Misery: {
             int v=b[e+EXPOSED],w=b[e+WEAK],poison=r[I_POISON+slot],doom=r[I_DOOM+slot];
+            int imbalanced=int(b[e+KIND]==M_BowlbugRock);
+            if(b[COPIED_IMBALANCED]&(1<<slot))imbalanced+=b[FX_STACK+slot];
             int strength=positive(-b[e+POWER]-r[I_SHACKLE+slot]);
+            int demise=r[I_DEMISE+slot],shrink=r[I_SHRINK+slot];
+            int hang=b[NC_HANG+slot],oblivion=b[NC_OBLIVION+slot],debilitate=b[NC_DEBILITATE+slot],sic=b[NC_SIC+slot];
+            int conqueror=b[SP_CONQUEROR+slot],dislike=b[SP_DISLIKE+slot];
+            int strangle=0;
+#ifdef NATIVE_SKILLS
+            strangle=skill_get_strangle(b,slot);
+#endif
+            int tl_low=b[TEMP_LOSS+slot],tl_high=b[TEMP_LOSS_HIGH+slot],tl[8];
+            for(int s=0;s<4;++s){tl[s]=(unsigned(tl_low)>>(8*s))&255;tl[4+s]=(unsigned(tl_high)>>(8*s))&255;}
+            tl[0]+=positive(r[I_SHACKLE+slot]-(tl[0]+tl[1]+tl[2]+tl[3]+tl[4]+tl[5]+tl[6]+tl[7]));
             b.hit(e,7+2*u,b[SHRINK]);
             for(int j=0;j<6;++j) if(j!=slot && ext_target(b,enemy_slot(j))) {
-                int dst=enemy_slot(j);effect_debuff(b,dst,v,w);
+                int dst=enemy_slot(j);
+                if(imbalanced && !inv_artifact(b,j)) {
+                    // Misery stacks the cloned amount even for a Single
+                    // power. The three Bowlbug formations use at most 3
+                    // slots. FX_STACK is otherwise reserved for the rats.
+                    if(j>=5 || b[FX_STACK+j]>2147483647-imbalanced){b[X_CAPACITY]=60000+__LINE__;return;}
+                    b[COPIED_IMBALANCED]|=1<<j;
+                    b[FX_STACK+j]+=inv_debuff_value(b,imbalanced);
+                    nc_debuff_applied(b,dst);
+                }
+                effect_debuff(b,dst,v,w);
                 if(poison)effect_poison(b,dst,poison);
                 if(doom)nc_doom(b,dst,doom);
                 if(strength)effect_lower(b,dst,strength,false);
+                for(int s=0;s<8;++s) if(tl[s]) effect_lower(b,dst,tl[s],true,(TemporaryLoss)s);
+                if(demise && !inv_artifact(b,j)){r[I_DEMISE+j]+=inv_debuff_value(b,demise);nc_debuff_applied(b,dst);}
+                if(shrink && !inv_artifact(b,j)){r[I_SHRINK+j]+=inv_debuff_value(b,shrink);nc_debuff_applied(b,dst);}
+                if(hang && !inv_artifact(b,j)){int& old=b[NC_HANG+j];old=min(999999999,old+inv_debuff_value(b,hang));nc_debuff_applied(b,dst);}
+                if(oblivion && !inv_artifact(b,j)){b[NC_OBLIVION+j]+=inv_debuff_value(b,oblivion);nc_debuff_applied(b,dst);}
+                if(debilitate && !inv_artifact(b,j)){b[NC_DEBILITATE+j]+=inv_debuff_value(b,debilitate);nc_debuff_applied(b,dst);}
+                if(sic && !inv_artifact(b,j)){b[NC_SIC+j]+=inv_debuff_value(b,sic);nc_debuff_applied(b,dst);}
+                if(conqueror && !inv_artifact(b,j)){b[SP_CONQUEROR+j]+=inv_debuff_value(b,conqueror);nc_debuff_applied(b,dst);}
+                if(dislike && !inv_artifact(b,j)){b[SP_DISLIKE+j]+=inv_debuff_value(b,dislike);nc_debuff_applied(b,dst);}
+#ifdef NATIVE_SKILLS
+                if(strangle && !inv_artifact(b,j)){skill_add_strangle(b,j,inv_debuff_value(b,strangle));nc_debuff_applied(b,dst);}
+#endif
             }
             break;
         }
@@ -647,7 +757,7 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             break;
         case N_Neurosurge:b[ENERGY]+=3+u;extra=2;b[NC_SURGE]+=3;break;
         case N_NoEscape:nc_doom(b,e,10+5*u+5*(r[I_DOOM+slot]/10));break;
-        case N_Oblivion:if(!inv_artifact(b,slot))b[NC_OBLIVION+slot]+=3+u;break;
+        case N_Oblivion:if(!inv_artifact(b,slot)){b[NC_OBLIVION+slot]+=inv_debuff_value(b,3+u);nc_debuff_applied(b,e);}break;
         case N_Pagestorm:++b[NC_PAGESTORM];break;
         case N_PullFromBelow:dmg=5+2*u;repeats=b[NC_ETH];break;
         case N_Reanimate:b[H_OSTY_HP]+=20+5*u;break;
@@ -663,7 +773,7 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_Scourge:nc_doom(b,e,13+3*u);extra=1+u;break;
         case N_SculptingStrike:b.hit(e,9+3*u,b[SHRINK]);nc_pick(b,NC_ETHEREAL,1+u);break;
         case N_Seance:nc_pick(b,NC_SEANCE);break;
-        case N_SentryMode:++b[NC_SENTRY];break;
+        case N_SentryMode:register_generator(b,GEN_SENTRY);++b[NC_SENTRY];break;
         case N_SleightOfFlesh:b[NC_FLESH]+=9+4*u;break;
         case N_SharedFate:b[STR]-=2;effect_lower(b,e,2+u,false);break;
         case N_Shroud:b[NC_SHROUD]+=3+u;break;
@@ -678,7 +788,7 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             dmg=13+boost;
             for(int j=0;j<r[R_SIZE];++j) {
                 int& orig=r[R_DECK+j];
-                if((orig&0xffffff)==(c&0xffffff)) {
+                if(type(orig)==t && upgraded(orig)==u && ((orig>>16)&255)==boost && ((orig^c)&(31<<11))==0) {
                     if(boost>248) b[X_CAPACITY]=60000+__LINE__;
                     else orig+=(5+2*u)<<16;
                     break;
@@ -688,7 +798,7 @@ D void necro_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         }
         case N_TimesUp:dmg=r[I_DOOM+slot];break;
         case N_Transfigure:nc_pick(b,NC_TRANSFIGURE);break;
-        case N_Undeath:effect_block(b,c,7+2*u);effect_make(b,c&65535,DISCARD,1);break;
+        case N_Undeath:effect_block(b,c,7+2*u);effect_make(b,effect_clone_card(b,c),DISCARD,1);break;
         case N_Veilpiercer:dmg=10+3*u;++b[NC_VEIL];break;
     }
 }

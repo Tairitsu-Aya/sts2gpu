@@ -9,7 +9,16 @@ D int inv_preserve_block(Battle&);
 D bool inv_doomed(Battle&,int);
 D void clear_summon_status(Battle&,int);
 D void clear_illusion_debuffs(Battle&,int);
+D int inv_round_number(Battle&);
 #endif
+D int fx_round_number(Battle& b) {
+#ifdef NATIVE_INVENTORY
+    return inv_round_number(b);
+#else
+    return b[TURN];
+#endif
+}
+D void ext_after_card_played(Battle&,int);
 #ifdef NATIVE_ORBS
 D void orb_before_draw(Battle&);
 #endif
@@ -53,11 +62,35 @@ enum FxState {
     FX_STACK=STATE_SIZE+87, FX_FACING=STATE_SIZE+92, FX_UNBLOCKED, FX_RESPAWN,
     FX_STOLEN, FX_SPAWN_RNG=STATE_SIZE+140, FX_SPAWN_RNG_HI=STATE_SIZE+144,
     FX_SPEC=STATE_SIZE+148, FX_HEX, FX_SMOG, FX_SMOG_USED, FX_UNDAMPEN, FX_ART6, FX_STATUS6,
-    FX_REPLACED, FX_INDEX, FX_CYCLE, FX_LAST_HIT, FX_ESCAPE_GOLD=1314
+    FX_REPLACED, FX_INDEX, FX_CYCLE, FX_LAST_HIT, FX_ESCAPE_GOLD=1314,
+    FX_DAMPEN_DAGGER=747
 };
+static_assert(FX_DAMPEN_DAGGER+DAGGER_MAX<=768,"Dampen dagger slots");
 
 D int fx_slot(int e) { return e==E0?0:e==E1?1:2+(e-STATE_SIZE-96)/11; }
 D int fx_first(int kind) { return fx_units[kind-20].first; }
+D int fx_active_move(Battle& b, int e) {
+    int saved=b[1304+fx_slot(e)];
+    return saved && b[e+MOVE]==STUNNED ? saved-1 : b[e+MOVE];
+}
+D bool fx_can_stun(Battle& b, int e) {
+    int m=b[e+MOVE];
+    if (m==STUNNED) return false;
+    if (b[ENCOUNTER]>=20 && m>=FX_MOVE_BASE) {
+        int k=b[e+KIND];
+        if ((k==M_WaterfallGiant && m==fx_first(k)+6) ||
+            (k==M_TerrorEel && m==fx_first(k)+2) ||
+            (k==M_ThievingHopper && m==fx_first(k)+5) ||
+            (k==M_CorpseSlug && m==fx_first(k)+3) ||
+            (k==M_LagavulinMatriarch && m==fx_first(k)+5) ||
+            (k==M_SlumberingBeetle && m==fx_first(k)+2) ||
+            (k==M_TestSubject && m==fx_first(k)+2) ||
+            (k==M_DecimillipedeSegment && (m==fx_first(k)+3 || m==fx_first(k)+4)) ||
+            ((k==M_Parafright || k==M_EyeWithTeeth) && m==fx_first(k)+1))
+            return false;
+    }
+    return true;
+}
 // Combat IDs stay in their original CUDA slots. The reference visits newly
 // summoned units in EncounterDefinition.Slots order during attacks and AI.
 D int fx_order(Battle& b,int rank,int actors) {
@@ -73,7 +106,18 @@ D int fx_order(Battle& b,int rank,int actors) {
 D bool ext_playable(Battle& b, int card) {
     return !b[FX_SMOG_USED] || played_kind(card)!=2;
 }
+D void final_apply_stun(Battle&,int);
 D bool ext_target(Battle& b, int e) { return b[e+LIFE]>0; }
+D bool fatal_allowed(Battle& b,int e) {
+    int k=b[e+KIND];
+    if(k==M_DecimillipedeSegment) {
+        for(int j=0;j<3;++j)if(enemy_slot(j)!=e && b[enemy_slot(j)])return false;
+    }
+    // MinionPower and ReattachPower veto Fatal. Revival alone does not.
+    return k!=M_TorchHeadAmalgam && k!=M_KinFollower && k!=M_EyeWithTeeth &&
+        k!=M_Parafright && k!=M_ToughEgg && k!=M_GasBomb && k!=M_Guardbot &&
+        k!=M_Noisebot && k!=M_Stabbot && k!=M_Zapbot;
+}
 D bool ext_preserve_dead(Battle& b,int e) {
     int kind=b[e+KIND];
     return kind==M_EyeWithTeeth || kind==M_Parafright ||
@@ -120,7 +164,7 @@ D int ext_cap_loss(Battle& b,int e,int loss,bool unpowered) {
     if(kind==M_SkulkingColony) {
         loss=min(positive(20-b[FX_HARDENED]),loss);
     }
-    if(kind==M_SoulFysh && (b[e+MOVE]==fx_first(kind)+4 || b[FX_STATUS])) loss=min(1,loss);
+    if(kind==M_SoulFysh && b[FX_STATUS]) loss=min(1,loss);
     if(kind==M_TestSubject && b[FX_STATUS]) loss=min(loss,1);
     b[FX_RECENT_HIT]=loss;
     return loss;
@@ -136,46 +180,47 @@ D int ext_cost(Battle& b,int card,int raw) {
 }
 
 D int inv_incoming_cap(Battle&,int);
-D void red_status_loss(Battle& b,int before);
 D void ext_hurt(Battle& b, int damage, bool powered=false) {
 #ifdef NATIVE_INVENTORY
     damage=inv_incoming_cap(b,damage);
 #endif
     int loss=positive(damage-b[BLOCK]);
+    // Loss callbacks may immediately grant new block (Puzzle -> Abacus).
+    b[BLOCK]=positive(b[BLOCK]-damage);
 #ifdef NATIVE_HEROES
     if (powered) loss=hero_absorb(b,loss);
 #endif
 #ifdef NATIVE_INVENTORY
-    inv_self_loss(b,loss);
+    inv_self_loss(b,loss,true);
 #else
     b[HP]=positive(b[HP]-loss);
 #endif
-    b[BLOCK]=positive(b[BLOCK]-damage);
 }
 
 D int ext_damage(Battle& b, int e, int base) {
 #ifdef NATIVE_RED
-    int scale=(b[e+EXPOSED]?red_vulnerable(b):100)*(b[X_PLAYER_WEAK]?3:4);
+    long long scale=(long long)(b[e+EXPOSED]?red_vulnerable(b):100)*(b[X_PLAYER_WEAK]?3:4);
+    long long denom=800;
 #else
-    int scale=(b[e+EXPOSED]?3:2)*(b[X_PLAYER_WEAK]?3:4);
+    long long scale=(long long)(b[e+EXPOSED]?3:2)*(b[X_PLAYER_WEAK]?3:4);
+    long long denom=16;
 #endif
-    if (b[e+MOVE]!=VERDICT && !(b[e+KIND]==M_ThievingHopper && b[FX_STATUS])) scale*=2; // Soar lasts until the verdict is executed.
+    if (fx_active_move(b,e)!=VERDICT && !(b[e+KIND]==M_ThievingHopper && b[FX_STATUS])) scale*=2; // Soar lasts until the verdict is executed.
     int amount=positive(base+b[STR]);
 #ifdef NATIVE_SPECIAL
-    amount=special_damage(b,e,amount);
-#endif
-#ifdef NATIVE_RED
-    return amount*scale/800;
+    return special_damage(b,e,amount,scale,denom);
 #else
-    return amount*scale/16;
+    return int(amount*scale/denom);
 #endif
 }
 D int ext_block(Battle& b, int raw) {
-    return positive(raw-b[X_TENDER]-b[FX_DEX_LOST])*(b[X_FRAIL]?3:4)/4;
+    return positive(raw)*(b[X_FRAIL]?3:4)/4;
 }
 D void ext_before(Battle& b, int e) {
-    int spikes=b[e+MOVE]==SPIKE_EXPLOSION_MOVE ? 5 :
-        (b[e+KIND]==M_Toadpole && b[e+MOVE]==fx_first(M_Toadpole)+1 ? 2:0);
+    int saved=b[1304+fx_slot(e)];
+    int active=saved && b[e+MOVE]==STUNNED?saved-1:b[e+MOVE];
+    int spikes=active==SPIKE_EXPLOSION_MOVE ? 5 :
+        (b[e+KIND]==M_Toadpole && active==fx_first(M_Toadpole)+1 ? 2:0);
     if(!spikes) return;
 #ifdef NATIVE_HEROES
     if (b[STATE_SIZE+31]) {
@@ -204,11 +249,15 @@ D void ext_debuff(Battle& b, int e, int vuln, int weak) {
     int& artifact=b[ENCOUNTER]>=20?b[j==5?FX_ART6:FX_ART+j]:b[X_ARTIFACT];
     if (weak) {
         if (artifact) --artifact;
-        else b[e+WEAK]+=weak;
+        else {b[e+WEAK]+=inv_debuff_value(b,weak);nc_debuff_applied(b,e);}
     }
-    if (vuln) {
+    if (vuln && b[e]) {
         if (artifact) --artifact;
-        else b[e+EXPOSED]+=vuln;
+        else {
+            b[e+EXPOSED]+=inv_debuff_value(b,vuln);
+            nc_debuff_applied(b,e);
+            if(b[780] && !b.dead())b.draw(b[780]);
+        }
     }
 }
 
@@ -310,13 +359,41 @@ struct Extension {
         if (chosen==M_Zapbot) b[enemy_slot(j)+POWER]+=2;
     }
     D void dampen(bool restore) {
+        b[DAMPEN_ACTIVE]=!restore;
         // Bit 29 records exactly which in-combat copies lost an upgrade.
         for (int p=0;p<4;++p) {
             int start=p==0?HAND:p==1?DRAW+b[TOP]:p==2?DISCARD:EXHAUST;
             for(int i=0;i<b[NH+p];++i) {
                 int& c=b[start+i];
-                if(!restore && upgraded(c)) c=(c-1)|(1<<29);
-                if(restore && (c&(1<<29))) c=(c&~(1<<29))+(1-upgraded(c));
+                if(!restore && type(c)==N_DingyDagger) {
+                    int lvl=dagger_level(c);
+                    if(!lvl)continue;
+                    int rt=raw_type(c), h=rt>=DAGGER_HANDLES?rt-DAGGER_HANDLES+1:0;
+                    if(!h) {
+                        unsigned used=0;
+                        for(int q=0;q<4;++q) {
+                            int qstart=q==0?HAND:q==1?DRAW+b[TOP]:q==2?DISCARD:EXHAUST;
+                            for(int k=0;k<b[NH+q];++k) {
+                                int rtk=raw_type(b[qstart+k]);
+                                if(rtk>=DAGGER_HANDLES) used|=1u<<(rtk-DAGGER_HANDLES);
+                            }
+                        }
+                        for(int k=0;k<DAGGER_MAX;++k) if(!(used&(1u<<k))) { h=k+1; break; }
+                        if(!h) { b[X_CAPACITY]=10000+__LINE__; continue; }
+                        c=(c&~2047)|(2*(DAGGER_HANDLES+h-1)+1+upgraded(c));
+                    }
+                    b[FX_DAMPEN_DAGGER+h-1]=lvl;
+                    c=((c&~(255<<16))-upgraded(c))|(1<<29);
+                } else if(!restore && upgraded(c)) c=(c-1)|(1<<29);
+                else if(restore && (c&(1<<29))) {
+                    c&=~(1<<29);
+                    if(type(c)==N_DingyDagger) {
+                        int rt=raw_type(c), h=rt>=DAGGER_HANDLES?rt-DAGGER_HANDLES+1:0;
+                        int lvl=h?b[FX_DAMPEN_DAGGER+h-1]:1;
+                        if(h)b[FX_DAMPEN_DAGGER+h-1]=0;
+                        for(int k=0;k<lvl;++k)level_up(c);
+                    } else c+=1-upgraded(c);
+                }
             }
         }
     }
@@ -388,12 +465,12 @@ struct Extension {
             return;
         }
     }
-    D void rat_rolls() {
+    D void rat_rolls(unsigned stunned_mask=0) {
         int start=fx_first(M_TwoTailedRat);
         bool available=alive_count()<5 && b[FX_RESPAWN]<3;
         for(int rank=4;rank>=0;--rank) {
             int j=fx_order(b,4-rank,5), e=enemy_slot(j);
-            if(!b[e]) continue;
+            if(!b[e] || (stunned_mask&(1u<<j))) continue;
             int previous=b[e+MOVE]-start;
             bool can=available && b[FX_AGE+j]>=2;
             for(int a=0;a<5;++a) {
@@ -426,7 +503,15 @@ struct Extension {
                 b[e+LIFE]=25;
             }
         } else if(k==M_EyeWithTeeth || k==M_Parafright) {
-            b[e+LIFE]=b[e+MAX_HP]; b[e+MOVE]=fx_first(k);
+            if(b[e+MOVE]==STUNNED) {
+                int j=fx_slot(e), next=b[1304+j];
+                b[1304+j]=0;
+                b[e+MOVE]=next?next-1:fx_first(k);
+            } else if(b[e+MOVE]==fx_first(k)+1) {
+                b[e+LIFE]=b[e+MAX_HP]; b[e+MOVE]=fx_first(k);
+            } else if(k==M_EyeWithTeeth) {
+                status_cards(Dazed,3);
+            }
         }
     }
     D void spawn_table(int enc, Rng& niche) {
@@ -562,10 +647,19 @@ struct Extension {
         for(int rank=0;rank<b[FX_COUNT];++rank) {
             int j=fx_order(b,rank,b[FX_COUNT]),e=enemy_slot(j);
             int index=int((pending>>(4*j))&15)-1;
-            if(index<0 || !b[e] || (b[FX_REPLACED]&(1<<j)))continue;
+            if(index<0 || !b[e] || (b[FX_REPLACED]&(1<<j)) || !fx_can_stun(b,e))continue;
             int kind=b[e+KIND],start=fx_first(kind);
             int& m=b[e+MOVE];
             switch(kind) {
+                case M_Fabricator:
+                    m=start+(alive_count()<4?int(roll(2)>1.f):2);break;
+                case M_Ovicopter:if(index==2 && alive_count()>3)m=start+3;break;
+                case M_FlailKnight: {
+                    int a=index!=0,f=index!=1 || !b[FX_REPEATS+j],r=index!=2 || !b[FX_REPEATS+j];
+                    float pick=roll(a+f+r);
+                    int next=pick<=a?0:pick<=a+f?1:2;
+                    b[FX_REPEATS+j]=next==index;m=start+next;break;
+                }
                 case M_SpectralKnight: {
                     int slash=index!=1 || !b[FX_REPEATS+j];
                     int next=1+(roll(slash+(index!=2))>slash);
@@ -595,7 +689,7 @@ struct Extension {
             }
         }
     }
-    D void table_action(int e, int hp_before, unsigned& pending) {
+    D void table_action(int e, int hp_before, unsigned& pending, bool skip_ai_roll=false) {
         int j=fx_slot(e), kind=b[e+KIND], start=fx_first(kind), index=b[e+MOVE]-start;
         auto defer=[&](){pending|=unsigned(index+1)<<(4*j);};
         auto row=fx_moves[b[e+MOVE]-FX_MOVE_BASE];
@@ -604,6 +698,7 @@ struct Extension {
         // The reference rolls intents at player turn start. A monster killed
         // by Doom at enemy side end still attacks but consumes no move RNG.
         auto next_roll=[&](int weights) {
+            if(skip_ai_roll) return 0.f;
 #ifdef NATIVE_INVENTORY
             if(b.inv && inv_dies_before_intent(b,j)) return 0.f;
 #endif
@@ -626,11 +721,10 @@ struct Extension {
                 m=start+(pick<=a?0:pick<=a+coins?1:pick<=a+coins+relic?2:3);
                 break;
             }
-            case M_MysteriousKnight: case M_FlailKnight: {
-                if(kind==M_MysteriousKnight) {
-                    if(b[TURN]>1 && b[X_PLATING])--b[X_PLATING];
-                    b[e+SHIELD]+=b[X_PLATING];
-                }
+            case M_FlailKnight:defer();break;
+            case M_MysteriousKnight: {
+                if(fx_round_number(b)>1 && b[X_PLATING])--b[X_PLATING];
+                b[e+SHIELD]+=b[X_PLATING];
                 int a=index!=0,f=(index!=1 || !b[FX_REPEATS+j]),r=(index!=2 || !b[FX_REPEATS+j]);
                 float pick=next_roll(a+f+r);
                 int next=pick<=a?0:pick<=a+f?1:2;
@@ -646,6 +740,16 @@ struct Extension {
                 if(!index) b[FX_SMOG]=!fx_blocked(b,5,1);
                 break;
             case M_GasBomb:
+                b[e]=0;
+#ifdef NATIVE_HEROES
+                hero_after_hit(b,e,true);
+#endif
+#ifdef NATIVE_NECRO
+                necro_death(b);
+#endif
+#ifdef NATIVE_INVENTORY
+                inv_on_death(b);
+#endif
                 for(int i=0;i<11;++i) b[e+i]=0;
                 break;
             case M_Ovicopter:
@@ -655,7 +759,7 @@ struct Extension {
                 }
                 if(index==2) {
                     fx_apply(b,1,2);
-                    if(alive_count()>3) m=start+3;
+                    defer();
                 }
                 break;
             case M_ToughEgg:
@@ -669,7 +773,7 @@ struct Extension {
             case M_Fabricator:
                 if(!index) fabricate(M_Guardbot);
                 if(index<2) fabricate(M_Zapbot);
-                m=start+(alive_count()<4?int(next_roll(2)>1.f):2);
+                defer();
                 break;
             case M_Guardbot: if(b[E0]) b[E0+SHIELD]+=15; break;
             case M_Noisebot: status_cards(Dazed,1); status_cards(Dazed,1,DRAW,true); break;
@@ -684,12 +788,21 @@ struct Extension {
             case M_FatGremlin:
                 if(index==1) {
                     b[FX_ESCAPE_GOLD]=b[FX_STOLEN]?1:2;
+                    b[e+LIFE]=0;
+#ifdef NATIVE_HEROES
+                    hero_after_hit(b,e,true);
+#endif
                     for(int k=0;k<11;++k)b[e+k]=0;
                 }
                 break;
             case M_ThievingHopper:
                 if(index==1) status=5;
-                if(index==4) {b[e+LIFE]=0;b[FX_ESCAPE_GOLD]=1;}
+                if(index==4) {
+                    b[e+LIFE]=0;b[FX_ESCAPE_GOLD]=1;
+#ifdef NATIVE_HEROES
+                    hero_after_hit(b,e,true);
+#endif
+                }
                 if(index==5) m=b[FX_LAST];
                 break;
             case M_TwoTailedRat:
@@ -712,7 +825,7 @@ struct Extension {
             case M_KinPriest: if(index<2) fx_apply(b,index?0:2,1); break;
             case M_SlumberingBeetle:
                 if(!index) {
-                    if(b[TURN]>1) status=positive(status-1);
+                    if(fx_round_number(b)>1) status=positive(status-1);
                     b[e+SHIELD]+=status;
                     if(b[FX_SLEEP] && --b[FX_SLEEP]) m=start;
                     else status=0;
@@ -805,7 +918,7 @@ struct Extension {
             case M_BowlbugEgg: b[e+SHIELD]+=7+h; break;
             case M_BowlbugSilk: if(!index) fx_apply(b,0,1); break;
             case M_SewerClam:
-                if(b[TURN]>1 && b[X_PLATING]) --b[X_PLATING];
+                if(fx_round_number(b)>1 && b[X_PLATING]) --b[X_PLATING];
                 b[e+SHIELD]+=b[X_PLATING]; break;
             case M_PunchConstruct:
                 if(index==1) fx_apply(b,2,1);
@@ -836,7 +949,7 @@ struct Extension {
                 if (!index && b[FX_SLEEP]) {
                     if (--b[FX_SLEEP]) {
                         m=start;
-                        if (b[TURN]>1) --b[X_PLATING];
+                        if (fx_round_number(b)>1) --b[X_PLATING];
                         b[e+SHIELD]+=b[X_PLATING];
                     } else b[X_PLATING]=0;
                 } else if(index==4) { fx_apply(b,3,2); fx_apply(b,4,2); }
@@ -854,7 +967,7 @@ struct Extension {
                 break;
             case M_SoulFysh:
                 // Intangible covers Demise through the end of the enemy side.
-                if(index==4)b[FX_STATUS]=1;
+                if(index==3)b[FX_STATUS]=2;
                 if(!index) { status_cards(H_Beckon,1,DRAW,true); status_cards(H_Beckon,1); }
                 if(index==2) status_cards(H_Beckon,1);
                 if(index==4) fx_apply(b,1,3);
@@ -993,15 +1106,19 @@ struct Extension {
     D void after_external_damage(int e) {
         if (b[ENCOUNTER]>=20) {
             int kind=b[e+KIND],j=fx_slot(e);
-            if (kind==M_SlumberingBeetle && b[FX_SLEEP] && b[FX_RECENT_HIT] && !--b[FX_SLEEP])
-                b[e+MOVE]=fx_first(kind)+2;
+            if (kind==M_SlumberingBeetle && b[FX_SLEEP] && b[FX_RECENT_HIT] && !--b[FX_SLEEP]) {
+                b[1304+j]=0; b[e+MOVE]=fx_first(kind)+2; b[e+DAMAGE]=b[e+HITS]=0;
+            }
             if (!b[e+LIFE]) {
+                bool illusion_stunned=(kind==M_Parafright || kind==M_EyeWithTeeth) && b[e+MOVE]==STUNNED;
+                if(!illusion_stunned) b[1304+j]=0;
                 if (kind==M_SpectralKnight) b[FX_HEX]=0;
                 if (kind==M_MagiKnight) { dampen(true); b[FX_UNDAMPEN]=1; }
                 if (kind==M_Axebot && j<2) {
                     summon(j+1,M_Axebot);
                     int fresh=enemy_slot(j+1);
-                    b[fresh+LIFE]=b[fresh+MAX_HP]+=10*(j+1);
+                    b[fresh+MAX_HP]+=10*(j+1);
+                    b[fresh+LIFE]=b.inv && b.inv[1031ULL*b.n]?1:b[fresh+MAX_HP];
                     b[fresh+MOVE]=fx_first(kind)+2;
                 }
                 if (kind==M_GremlinMerc) {
@@ -1037,11 +1154,13 @@ struct Extension {
                             clear_illusion_debuffs(b,j);
                             // The strength restoration is itself a temporary power.
                             b.inv[u64(404+j)*b.n]=0;
+                            b[TEMP_LOSS+j]=b[TEMP_LOSS_HIGH+j]=0;
                         }
                     }
                     else if(b.inv)clear_illusion_debuffs(b,j);
                     b[e+EXPOSED]=b[e+WEAK]=b[e+SHIELD]=0;
-                    b[e+MOVE]=fx_first(kind)+(kind==M_TestSubject?2:kind==M_DecimillipedeSegment?3:1);
+                    if(!illusion_stunned)
+                        b[e+MOVE]=fx_first(kind)+(kind==M_TestSubject?2:kind==M_DecimillipedeSegment?3:1);
                 }
             }
             if (kind==M_CorpseSlug && !b[e+LIFE]) {
@@ -1049,37 +1168,56 @@ struct Extension {
                     int ally=enemy_slot(i);
                     if (!b[ally+LIFE]) continue;
                     int stun=fx_first(kind)+3;
-                    if (b[ally+MOVE]!=stun) b[FX_LAST+i]=b[ally+MOVE];
+                    if (b[ally+MOVE]!=stun) {
+                        // During retaliation an ally that already acted
+                        // still has its executed move in the C# state machine.
+                        int previous=b[FX_AGE+i];
+                        int active=fx_active_move(b,ally);
+                        b[FX_LAST+i]=(b.inv && b.inv[437*b.n] && previous && previous!=stun)
+                            ?previous:active;
+                    }
+                    b[1304+i]=0;
                     b[ally+MOVE]=stun;
                     b[ally+DAMAGE]=b[ally+HITS]=0;
                     b[ally+POWER]+=4+b.hard();
                 }
             }
-            if (kind==M_TerrorEel && b[e+LIFE] && b[e+LIFE]<=b[FX_STATUS+j]) {
-                b[FX_STATUS+j]=0; b[e+MOVE]=fx_first(kind)+2;
-                b[e+DAMAGE]=b[e+HITS]=0;
+            if (kind==M_TerrorEel && b[FX_RECENT_HIT] && b[e+LIFE] && b[e+LIFE]<=b[FX_STATUS+j]) {
+                b[FX_STATUS+j]=0;
+                if(fx_can_stun(b,e)) {
+                    b[e+MOVE]=fx_first(kind)+2;
+                    b[e+DAMAGE]=b[e+HITS]=0;
+                }
             }
             if (kind==M_LagavulinMatriarch && b[FX_SLEEP] && b[FX_RECENT_HIT]) {
+                b[1304+j]=0;
                 b[FX_SLEEP]=b[X_PLATING]=0; b[e+MOVE]=fx_first(kind)+5;
+                b[e+DAMAGE]=b[e+HITS]=0;
             }
             if (kind==M_WaterfallGiant && b[FX_STEAM] && !b[e+LIFE]) {
+                b[1304+j]=0;
                 clear_illusion_debuffs(b,j);
                 if(b.inv)b.inv[u64(404+j)*b.n]=0;
+                b[TEMP_LOSS+j]=b[TEMP_LOSS_HIGH+j]=0;
                 b[e+POWER]=0;
                 b[e+LIFE]=b[e+MAX_HP]=999999999; b[e+MOVE]=fx_first(kind)+6;
                 b[e+DAMAGE]=b[e+HITS]=0;
                 b[e+EXPOSED]=b[e+WEAK]=0;
             }
         }
-        if (b[e+MOVE]==FROM_BELOW_MOVE && !b[e+SHIELD] && b[e+LIFE]) {
-            b[e+MOVE]=STUNNED;b[e+DAMAGE]=b[e+HITS]=0;
+        if (b[e+KIND]==M_Tunneler && b[FX_STATUS+fx_slot(e)] && !b[e+SHIELD] && b[e+LIFE]) {
+            b[FX_STATUS+fx_slot(e)]=0;
+            if(fx_can_stun(b,e)) {
+                b[e+MOVE]=STUNNED;b[e+DAMAGE]=b[e+HITS]=0;
+            }
         }
         if (b[ENCOUNTER]==E_QueenBoss) {
             if (!b[E1+LIFE]) {
                 // The amalgam is a minion, not a second victory requirement.
                 for(int k=0;k<11;++k) b[E0+k]=0;
-            } else if (!b[E0+LIFE] && b[E1+MOVE]==BURN_BRIGHT_FOR_ME_MOVE)
+            } else if (!b[E0+LIFE] && b[E1+MOVE]==BURN_BRIGHT_FOR_ME_MOVE) {
                 b[E1+MOVE]=ENRAGE_MOVE;
+            }
         }
     }
     // In the Queen encounter bit 29 travels with the card across all
@@ -1106,20 +1244,22 @@ struct Extension {
             b[FX_STATUS+j]=2;
         }
     }
-    D void after_play(bool deferTender=false) {
+    D void after_card_played(int card) {
         if (b.dead() || !b[HP]) return;
+        int pk=played_kind(card);
         if (b[FX_UNDAMPEN]) { dampen(true); b[FX_UNDAMPEN]=0; }
-        if (b[FX_SMOG] && b[FX_PLAYED_TYPE]==2) b[FX_SMOG_USED]=1;
+        if (b[FX_SMOG] && pk==2) b[FX_SMOG_USED]=1;
         if (b[ENCOUNTER]==E_TestSubjectBoss && !b[FX_RESPAWN] &&
-            b[FX_PLAYED_TYPE]==2 && b[E0+LIFE]) b[E0+POWER]+=2+b.hard();
-        if (b[ENCOUNTER]==E_InfestedPrismsElite && b[FX_PLAYED_TYPE]==2 &&
+            pk==2 && b[E0+LIFE]) b[E0+POWER]+=2+b.hard();
+        if (b[ENCOUNTER]==E_InfestedPrismsElite && pk==2 &&
             !fx_blocked(b,5,b[FX_STATUS])) b[FX_EXTRA]+=b[FX_STATUS];
         finish_attack();
-        if (b[FX_CURL] && b[FX_ATTACKED]) {
-            b[E0+SHIELD]+=b[FX_CURL]; b[FX_CURL]=0;
+        int depth=b[FX_CURRENT_CARD]&65535;
+        if (b[FX_CURL] && b[FX_ATTACKED] && depth==b[FX_ATTACKED]-1) {
+            b[E0+SHIELD]+=b[FX_CURL]; b[FX_CURL]=0; b[FX_ATTACKED]=0;
         }
-        if (b[ENCOUNTER]==E_GlobeHeadNormal && b[FX_PLAYED_TYPE]==3) ext_hurt(b,6+2*b.hard());
-        if (!deferTender && b[ENCOUNTER]==E_HunterKillerNormal && b[FX_STATUS]) {
+        if (b[ENCOUNTER]==E_GlobeHeadNormal && pk==3) ext_hurt(b,6+2*b.hard());
+        if (b[ENCOUNTER]==E_HunterKillerNormal && b[FX_STATUS]) {
             --b[STR]; ++b[X_TENDER];
         }
     }
@@ -1127,22 +1267,29 @@ struct Extension {
         int old=b[X_BOUND];
         int card=slot==10?b.inv[447*b.n]:b[HAND+slot];
         bool was_bound=b[X_CHAINS] && (card&(1<<29));
+        if (was_bound) b[X_USED_BOUND]=1;
         if (old && slot!=10) {
             int bit=1<<slot;
-            if (was_bound) b[X_USED_BOUND]=1;
             b[X_BOUND]=(old&(bit-1)) | ((old>>(slot+1))<<slot);
         }
         b[FX_PLAYED_TYPE]=played_kind(card);
         if(b[ENCOUNTER]==E_KaiserCrabBoss && skill_targets_one(b,type(card))) b[FX_FACING]=fx_slot(target);
-        int queued=b[912];
+        int rqueued=b[795], old_cata=b[1302], old_depth=b[890];
+        u64 old_ret=b.inv?(u64(unsigned(b.inv[470*b.n]))|(u64(unsigned(b.inv[471*b.n]))<<32)):0;
+        b[FX_CURRENT_CARD]+=1<<16;
         b.play(slot,target);
+        b[FX_CURRENT_CARD]-=1<<16;
 #ifdef NATIVE_HEROES
-        if (b[STATE_SIZE+33]) {
-            b[STATE_SIZE+34]=was_bound;
-            return;
-        }
+        if (b[STATE_SIZE+33]) b[STATE_SIZE+34]=was_bound;
 #endif
-        after_play(type(card)==N_Uproar && b[912]==queued+2);
+        u64 cur_ret=b.inv?(u64(unsigned(b.inv[470*b.n]))|(u64(unsigned(b.inv[471*b.n]))<<32)):0;
+        bool suspended=b.pending_discard() || b[1302]!=old_cata || b[890]!=old_depth ||
+            b[1286] || b[522] || b[1231] || b[986] || b[1030] || b[910] ||
+            cur_ret!=old_ret || b[795]>rqueued;
+        if (b[FX_UNDAMPEN]) { dampen(true); b[FX_UNDAMPEN]=0; }
+        finish_attack();
+        if (suspended) ++b[FX_CURRENT_CARD];
+        else after_card_played(card);
         sync_bound_hand();
     }
 
@@ -1162,19 +1309,54 @@ struct Extension {
         b[X_PUNCTURES]=move==PUNCTURE_MOVE ? b[X_PUNCTURES]+1:0;
     }
     D void nexus_next(int& move) {
+#ifdef NATIVE_INVENTORY
+        if(inv_dies_before_intent(b,0))return;
+#endif
         int burn=move!=SOUL_BURN_MOVE, storm=move!=MAELSTROM_MOVE;
         float r=roll(2);
         move=r<=burn?SOUL_BURN_MOVE:r<=burn+storm?MAELSTROM_MOVE:DRAIN_LIFE_MOVE;
     }
-    B_SLOW void enemy_turn(int e,unsigned& pending) {
+    B_SLOW void enemy_turn(int e,unsigned& pending,unsigned& flags) {
         if (!b[HP]) return;
         if (!b[e+LIFE]) { if(b[e+KIND]) revive_action(e); return; }
         int& m=b[e+MOVE];
         int& str=b[e+POWER];
         int h=b.hard();
-        if(m!=FROM_BELOW_MOVE && b[e+KIND]!=M_Fabricator && b[ENCOUNTER]!=E_KaiserCrabBoss)b[e+SHIELD]=0;
+        if(!(b[e+KIND]==M_Tunneler && b[FX_STATUS+fx_slot(e)]) && b[e+KIND]!=M_Fabricator && b[ENCOUNTER]!=E_KaiserCrabBoss)b[e+SHIELD]=0;
 #ifdef NATIVE_FINAL
-        if (final_stun(b,e)) return;
+        if (final_stun(b,e)) {
+            // The action is skipped, but the combat side still ends.
+            int kind=b[e+KIND], j=fx_slot(e);
+            if(kind==M_FrogKnight || kind==M_SewerClam || kind==M_MysteriousKnight) {
+                if(fx_round_number(b)>1 && b[X_PLATING])--b[X_PLATING];
+                b[e+SHIELD]+=b[X_PLATING];
+            }
+            if(kind==M_Zapbot) str+=2;
+            if(kind==M_SlumberingBeetle && m==fx_first(kind) && b[FX_SLEEP]) {
+                int& status=b[FX_STATUS+j];
+                if(fx_round_number(b)>1 && status)--status;
+                b[e+SHIELD]+=status;
+                if(!--b[FX_SLEEP]) { status=0; m=fx_first(kind)+1; }
+            }
+            if(kind==M_LagavulinMatriarch && m==fx_first(kind) && b[FX_SLEEP]) {
+                if(--b[FX_SLEEP]) {
+                    if(fx_round_number(b)>1 && b[X_PLATING])--b[X_PLATING];
+                    b[e+SHIELD]+=b[X_PLATING];
+                } else {
+                    b[X_PLATING]=0; m=fx_first(kind)+1;
+                }
+            }
+            if(kind==M_TwoTailedRat) flags|=1u<<j;
+            if(kind==M_DevotedSculptor && m==SAVAGE_MOVE)str+=9;
+            if(kind==M_CalcifiedCultist && m==fx_first(kind)+1)str+=2;
+            if(kind==M_DampCultist && m==fx_first(kind)+1)str+=5+h;
+            if(kind==M_TestSubject && b[FX_RESPAWN]==2)b[FX_STATUS]=!b[FX_STATUS];
+            if(kind==M_LagavulinMatriarch && m==fx_first(kind)+5)m=fx_first(kind)+1;
+            if(kind==M_SlumberingBeetle && m==fx_first(kind)+2) {
+                b[FX_STATUS+j]=0;m=fx_first(kind)+1;
+            }
+            return;
+        }
 #endif
         b[FX_UNBLOCKED]=0;
         if (b[e+KIND]==M_ThievingHopper && m==fx_first(M_ThievingHopper)) steal_card();
@@ -1189,7 +1371,15 @@ struct Extension {
         bool rockBlock=b[e+KIND]==M_BowlbugRock && b[BLOCK]>0;
 #ifdef NATIVE_INVENTORY
         int planned=m,kind_at_start=b[e+KIND];
+        int block_before=b[BLOCK], dmg_per_hit=b[e+DAMAGE], hits_planned=b[e+HITS];
+        int buf_before=b.inv?b.inv[352*b.n]:0, wup_before=b.inv?b.inv[948*b.n]:0;
         inv_enemy_action(b,e);
+        bool rod=b.inv && ((unsigned(b.inv[8*b.n])>>28)&1);
+        bool copied_stun=(b[COPIED_IMBALANCED]&(1<<fx_slot(e))) &&
+            kind_at_start!=M_BowlbugRock && hits_planned && block_before>0 &&
+            (block_before>=dmg_per_hit || (hp_before==b[HP] && pet_before==b[STATE_SIZE+23]) ||
+             (b.inv && (b.inv[352*b.n]<buf_before || (wup_before-b.inv[948*b.n]>=dmg_per_hit && dmg_per_hit>0) ||
+              (rod && block_before+1+((unsigned(b.inv[1088*b.n])>>28)&1)>=dmg_per_hit))));
         // Fabricating Strike always completes its summon after the attack.
         if(!b[HP] && b[e] && kind_at_start==M_Fabricator && planned==fx_first(M_Fabricator)+1)
             fabricate(M_Zapbot);
@@ -1207,12 +1397,15 @@ struct Extension {
             if(kind_at_start==M_GremlinMerc && move==1)fx_apply(b,0,2);
             if(kind_at_start==M_DecimillipedeSegment && move==2)fx_apply(b,0,1);
             if(kind_at_start==M_WaterfallGiant && move==1)fx_apply(b,0,1);
+            if(kind_at_start==M_Flyconid && move==1)fx_apply(b,2,2);
+            if(kind_at_start==M_Crusher && move==2){fx_apply(b,0,2);fx_apply(b,2,2);}
         }
         // A stun or second form caused by thorns acts on the next side.
         if(m!=planned) {
             // Shriek replaces the next move during Thrash, but its
             // explicit Vigor application still follows the last hit.
             if(kind_at_start==M_TerrorEel && b[e] && planned==fx_first(M_TerrorEel)+1)b[FX_VIGOR]+=6;
+            if(kind_at_start==M_TerrorEel && planned==fx_first(M_TerrorEel))b[FX_VIGOR]=0;
             // After hitting thorns the giant may already be in its final
             // phase, but Stomp/Ram/Pressure Gun finish their current action.
             if(kind_at_start==M_WaterfallGiant && b[e+MAX_HP]==999999999) {
@@ -1228,85 +1421,101 @@ struct Extension {
         if (!b[HP] || !b[e+LIFE]) return;
         if (b[e+KIND]==M_BowlbugRock)
             b[FX_EXTRA+fx_slot(e)]=rockBlock && hp_before==b[HP] && pet_before==b[STATE_SIZE+23];
-        if (m>=FX_MOVE_BASE) { table_action(e,hp_before,pending); return; }
-        switch (m) {
-            case STUNNED: m=BITE_MOVE; break;
-            case BITE_MOVE:
-                if (b[e+KIND]==M_Tunneler) m=BURROW_MOVE;
-                else hunter_next(m);
-                break;
-            case BURROW_MOVE: b[e+SHIELD]=b.tough()?37:32; m=FROM_BELOW_MOVE; break;
-            case FROM_BELOW_MOVE: break;
-            case TENDERIZING_GOOP_MOVE: b[FX_STATUS]=!fx_blocked(b,5,1); hunter_next(m); break;
-            case PUNCTURE_MOVE: hunter_next(m); break;
-            case PROTRUDING_SPIKES_MOVE: m=SPIKE_EXPLOSION_MOVE; break;
-            case SPIKE_EXPLOSION_MOVE: m=TONGUE_LASH_MOVE; break;
-            case TONGUE_LASH_MOVE: m=PROTRUDING_SPIKES_MOVE; break;
-            case BEES_MOVE: m=SPEAR_MOVE; break;
-            case SPEAR_MOVE: m=PHEROMONE_SPIT_MOVE; break;
-            case PHEROMONE_SPIT_MOVE:
-                if(b[X_HIVE]<3) { ++b[X_HIVE]; ++str; }
-                else str+=2;
-                m=BEES_MOVE; break;
-            case CURSE_OF_KNOWLEDGE_MOVE: b[X_PENDING]=b[X_CURSES]+1; return;
-            case SLAP_MOVE: m=KNOWLEDGE_OVERWHELMING_MOVE; break;
-            case KNOWLEDGE_OVERWHELMING_MOVE: m=PONDER_MOVE; break;
-            case PONDER_MOVE:
-                b[e+LIFE]=min(b[e+MAX_HP],b[e+LIFE]+30);
-                str+=2+h;
-                m=b[X_CURSES]<3?CURSE_OF_KNOWLEDGE_MOVE:SLAP_MOVE; break;
-            case FORBIDDEN_INCANTATION_MOVE: m=SAVAGE_MOVE; break;
-            case SAVAGE_MOVE: str+=9; break;
-            case TONGUE_LASH: fx_apply(b,2,2); m=STRIKE_DOWN_EVIL; break;
-            case STRIKE_DOWN_EVIL: m=FOR_THE_QUEEN; break;
-            case FOR_THE_QUEEN:
-                str+=5;
-                m=(!b[X_CHARGED] && b[e+LIFE]<b[e+MAX_HP]/2)?BEETLE_CHARGE:TONGUE_LASH;
-                break;
-            case BEETLE_CHARGE: b[X_CHARGED]=1; m=TONGUE_LASH; break;
-            case MAGISTRATE_SCRUTINY: m=PECK_ASSAULT; break;
-            case PECK_ASSAULT: m=JUDICIAL_FLIGHT; break;
-            case JUDICIAL_FLIGHT: m=VERDICT; break;
-            case VERDICT: fx_apply(b,1,4); m=MAGISTRATE_SCRUTINY; break;
-            case DRAIN_LIFE_MOVE: fx_apply(b,1,2); fx_apply(b,0,2); nexus_next(m); break;
-            case SOUL_BURN_MOVE: case MAELSTROM_MOVE: nexus_next(m); break;
-            case EBB_MOVE: b[e+SHIELD]=33; m=EYE_LASERS_MOVE; break;
-            case EYE_LASERS_MOVE: m=INCREASING_INTENSITY_MOVE; break;
-            case INCREASING_INTENSITY_MOVE:
-                str+=3+h+b[X_WITHER]++;
-                for(int k=0;k<1+h && capacity();++k) random_insert(DISCARD,NS,2*Wither+1);
-                m=EBB_MOVE; break;
-            case STRONG_TACKLE_MOVE: m=TACKLE_2_MOVE; break;
-            case TACKLE_2_MOVE: case TACKLE_4_MOVE: m=BEAM_MOVE; break;
-            case BEAM_MOVE: m=TACKLE_3_MOVE; break;
-            case TACKLE_3_MOVE: m=TACKLE_4_MOVE; break;
-            case PUPPET_STRINGS_MOVE: if(!fx_blocked(b,5,3)) b[X_CHAINS]=3; m=YOU_ARE_MINE_MOVE; break;
-            case YOU_ARE_MINE_MOVE:
-                fx_apply(b,2,99); fx_apply(b,0,99); fx_apply(b,1,99);
-                m=b[E0+LIFE]?BURN_BRIGHT_FOR_ME_MOVE:OFF_WITH_YOUR_HEAD_MOVE; break;
-            case BURN_BRIGHT_FOR_ME_MOVE:
-                ++b[E0+POWER]; b[e+SHIELD]=20; break;
-            case OFF_WITH_YOUR_HEAD_MOVE: m=EXECUTION_MOVE; break;
-            case EXECUTION_MOVE: m=ENRAGE_MOVE; break;
-            case ENRAGE_MOVE: str+=2; m=OFF_WITH_YOUR_HEAD_MOVE; break;
-        }
-        if (b[e+KIND]==M_FrogKnight) {
-            if (b[TURN]>1 && b[X_PLATING]) --b[X_PLATING];
-            b[e+SHIELD]+=b[X_PLATING];
-        }
-    }
-    B_SLOW void start_turn(unsigned pending=0) {
+        if (m>=FX_MOVE_BASE) {
+            if(b[e+KIND]==M_LivingShield && m==fx_first(M_LivingShield)) flags|=1u<<6;
 #ifdef NATIVE_INVENTORY
-        const bool queen_burned=b[ENCOUNTER]==E_QueenBoss && b[E0] && b[E1+MOVE]==BURN_BRIGHT_FOR_ME_MOVE;
+            table_action(e,hp_before,pending,copied_stun);
+#else
+            table_action(e,hp_before,pending);
+#endif
+        } else {
+            switch (m) {
+                case STUNNED: m=BITE_MOVE; break;
+                case BITE_MOVE:
+                    if (b[e+KIND]==M_Tunneler) m=BURROW_MOVE;
+                    else hunter_next(m);
+                    break;
+                case BURROW_MOVE: b[e+SHIELD]=b.tough()?37:32; b[FX_STATUS+fx_slot(e)]=1; m=FROM_BELOW_MOVE; break;
+                case FROM_BELOW_MOVE: break;
+                case TENDERIZING_GOOP_MOVE: b[FX_STATUS]=!fx_blocked(b,5,1); hunter_next(m); break;
+                case PUNCTURE_MOVE: hunter_next(m); break;
+                case PROTRUDING_SPIKES_MOVE: m=SPIKE_EXPLOSION_MOVE; break;
+                case SPIKE_EXPLOSION_MOVE: m=TONGUE_LASH_MOVE; break;
+                case TONGUE_LASH_MOVE: m=PROTRUDING_SPIKES_MOVE; break;
+                case BEES_MOVE: m=SPEAR_MOVE; break;
+                case SPEAR_MOVE: m=PHEROMONE_SPIT_MOVE; break;
+                case PHEROMONE_SPIT_MOVE:
+                    if(b[X_HIVE]<3) { ++b[X_HIVE]; ++str; }
+                    else str+=2;
+                    m=BEES_MOVE; break;
+                case CURSE_OF_KNOWLEDGE_MOVE: b[X_PENDING]=b[X_CURSES]+1; break;
+                case SLAP_MOVE: m=KNOWLEDGE_OVERWHELMING_MOVE; break;
+                case KNOWLEDGE_OVERWHELMING_MOVE: m=PONDER_MOVE; break;
+                case PONDER_MOVE:
+                    b[e+LIFE]=min(b[e+MAX_HP],b[e+LIFE]+30);
+                    str+=2+h;
+                    m=b[X_CURSES]<3?CURSE_OF_KNOWLEDGE_MOVE:SLAP_MOVE; break;
+                case FORBIDDEN_INCANTATION_MOVE: m=SAVAGE_MOVE; break;
+                case SAVAGE_MOVE: str+=9; break;
+                case TONGUE_LASH: fx_apply(b,2,2); m=STRIKE_DOWN_EVIL; break;
+                case STRIKE_DOWN_EVIL: m=FOR_THE_QUEEN; break;
+                case FOR_THE_QUEEN:
+                    str+=5;
+                    m=TONGUE_LASH;pending|=1u<<(4*fx_slot(e));
+                    break;
+                case BEETLE_CHARGE: b[X_CHARGED]=1; m=TONGUE_LASH; break;
+                case MAGISTRATE_SCRUTINY: m=PECK_ASSAULT; break;
+                case PECK_ASSAULT: m=JUDICIAL_FLIGHT; break;
+                case JUDICIAL_FLIGHT: m=VERDICT; break;
+                case VERDICT: fx_apply(b,1,4); m=MAGISTRATE_SCRUTINY; break;
+                case DRAIN_LIFE_MOVE: fx_apply(b,1,2); fx_apply(b,0,2); nexus_next(m); break;
+                case SOUL_BURN_MOVE: case MAELSTROM_MOVE: nexus_next(m); break;
+                case EBB_MOVE: b[e+SHIELD]=33; m=EYE_LASERS_MOVE; break;
+                case EYE_LASERS_MOVE: m=INCREASING_INTENSITY_MOVE; break;
+                case INCREASING_INTENSITY_MOVE:
+                    str+=3+h+b[X_WITHER]++;
+                    for(int k=0;k<1+h && capacity();++k) random_insert(DISCARD,NS,2*Wither+1);
+                    m=EBB_MOVE; break;
+                case STRONG_TACKLE_MOVE: m=TACKLE_2_MOVE; break;
+                case TACKLE_2_MOVE: case TACKLE_4_MOVE: m=BEAM_MOVE; break;
+                case BEAM_MOVE: m=TACKLE_3_MOVE; break;
+                case TACKLE_3_MOVE: m=TACKLE_4_MOVE; break;
+                case PUPPET_STRINGS_MOVE: if(!fx_blocked(b,5,3)) b[X_CHAINS]=3; m=YOU_ARE_MINE_MOVE; break;
+                case YOU_ARE_MINE_MOVE:
+                    fx_apply(b,2,99); fx_apply(b,0,99); fx_apply(b,1,99);
+                    m=b[E0+LIFE]?BURN_BRIGHT_FOR_ME_MOVE:OFF_WITH_YOUR_HEAD_MOVE; break;
+                case BURN_BRIGHT_FOR_ME_MOVE:
+                    if(b[E0+LIFE]) ++b[E0+POWER];
+                    b[e+SHIELD]=20; flags|=1u<<5; break;
+                case OFF_WITH_YOUR_HEAD_MOVE: m=EXECUTION_MOVE; break;
+                case EXECUTION_MOVE: m=ENRAGE_MOVE; break;
+                case ENRAGE_MOVE: str+=2; m=OFF_WITH_YOUR_HEAD_MOVE; break;
+            }
+            if (b[e+KIND]==M_FrogKnight) {
+                if (fx_round_number(b)>1 && b[X_PLATING]) --b[X_PLATING];
+                b[e+SHIELD]+=b[X_PLATING];
+            }
+        }
+#ifdef NATIVE_INVENTORY
+        if(copied_stun && b[e] && b[HP] && fx_can_stun(b,e)) {
+            b[e+MOVE]=planned;
+            final_apply_stun(b,e);
+        }
+#endif
+    }
+    B_SLOW void start_turn(unsigned pending=0, unsigned flags=0) {
+#ifdef NATIVE_INVENTORY
         inv_finish_enemies(b);
         // The branch is resolved after all allies have acted. The
         // operator can die to Thorns after the shield's own action.
-        if(b[E0] && b[E0+KIND]==M_LivingShield && !b[E1] && b[E0+MOVE]==fx_first(M_LivingShield))
+        if((flags&(1u<<6)) && b[E0] && b[E0+KIND]==M_LivingShield && !b[E1] && b[E0+MOVE]==fx_first(M_LivingShield))
             ++b[E0+MOVE];
         // A side-end death (e.g. Doom) occurs after Burn Bright executed
         // but before its follow-up branch is rolled.
-        if(queen_burned && !b[E0] && b[E1])b[E1+MOVE]=OFF_WITH_YOUR_HEAD_MOVE;
-        if(b[E0+KIND]==M_SoulFysh)b[FX_STATUS]=0;
+        if((flags&(1u<<5)) && b[ENCOUNTER]==E_QueenBoss && !b[E0] && b[E1] &&
+           (b[E1+MOVE]==BURN_BRIGHT_FOR_ME_MOVE || b[E1+MOVE]==ENRAGE_MOVE))
+            b[E1+MOVE]=OFF_WITH_YOUR_HEAD_MOVE;
+        if(b[E0+KIND]==M_SoulFysh && b[FX_STATUS]) --b[FX_STATUS];
         // Killed while acting (including Thorns) also rolls from DeadState
         // to Reattach at side end. Reattach itself must perform once.
         if(b[ENCOUNTER]==E_DecimillipedeElite)for(int j=0;j<b[FX_COUNT];++j) {
@@ -1320,14 +1529,16 @@ struct Extension {
         }
         if(b.dead() || !b[HP])return;
 #endif
-        roll_group_intents(pending);
+        if(b[ENCOUNTER]==E_FrogKnightNormal && pending) {
+            if(fx_can_stun(b,E0) && !b[X_CHARGED] && b[E0]<b[E0+MAX_HP]/2)b[E0+MOVE]=BEETLE_CHARGE;
+        } else roll_group_intents(pending);
         b[FX_HARDENED]=0;
         for (int j=0;j<b[FX_COUNT];++j) {
             int e=enemy_slot(j);
             b[e+WEAK]=positive(b[e+WEAK]-1);
             b[e+EXPOSED]=positive(b[e+EXPOSED]-1);
         }
-        if (b[ENCOUNTER]==E_TwoTailedRatsNormal) rat_rolls();
+        if (b[ENCOUNTER]==E_TwoTailedRatsNormal) rat_rolls(flags&31u);
         if (b[ENCOUNTER]==E_InfestedPrismsElite) b[FX_EXTRA]=0;
 #ifdef NATIVE_INVENTORY
         if(!b[BARRICADE]) b[BLOCK]=inv_preserve_block(b);
@@ -1336,8 +1547,16 @@ struct Extension {
         if(!b[BARRICADE]) b[BLOCK]=0;
 #endif
         int amnesia=b.inv?b.inv[1084ULL*b.n]:0;
-        b[ENERGY]=positive(3-b[X_WASTE]-amnesia);
-        ++b[TURN]; b[PLAYED]=0; b[STR]+=b[DEMON];
+        int reset_energy=positive(3-b[X_WASTE]-amnesia);
+#ifdef NATIVE_INVENTORY
+        b[ENERGY]=inv_preserve_energy(b,reset_energy);
+#else
+        b[ENERGY]=reset_energy;
+#endif
+        ++b[TURN]; b[PLAYED]=0;
+#ifndef NATIVE_INVENTORY
+        b[STR]+=b[DEMON];
+#endif
 #ifdef NATIVE_RED
         red_predraw(b);
 #endif
@@ -1388,31 +1607,28 @@ struct Extension {
             int c=b[HAND+i], t=type(c);
 #ifdef NATIVE_HEROES
             if(b[FX_HEX] && ends_in_hand(t))continue;
+#endif
+            // ResolveTurnEndInHandEffect precedes the Ethereal pile decision.
+            // Beckon already resolved before passive orbs.
+            bool harmful=t==Wither || t==H_Burn || t==H_Toxic || t==H_Infection;
+            if(harmful) {
+                int before=b[HP];
+                ext_hurt(b,t==H_Burn?2:t==H_Toxic?5:t==H_Infection?3:3*(1+b[X_WITHER]));
+                red_status_loss(b,before);
+            }
+#ifdef NATIVE_HEROES
             if(b[FX_HEX] || pool_ethereal(c) || (effect_kw(c)&2)) {
                 b[EXHAUST+b[NX]++]=c;
                 continue;
             }
 #endif
             if(t==Dazed || t==AscendersBane) b[EXHAUST+b[NX]++]=c;
-            if(ends_in_hand(t)) { b[DISCARD+b[NS]++]=c; continue; }
-            if(t==Wither || t==H_Burn || t==H_Toxic || t==H_Infection || t==H_Beckon) {
-                // Beckon resolved with the hand effects before passive orbs.
-                if(t!=H_Beckon) {
-                    int before=b[HP];
-                    ext_hurt(b,t==H_Burn?2:t==H_Toxic?5:t==H_Infection?3:3*(1+b[X_WITHER]));
-                    red_status_loss(b,before);
-                }
-                b[DISCARD+b[NS]++]=c;
-            }
+            if(ends_in_hand(t) || harmful || t==H_Beckon) b[DISCARD+b[NS]++]=c;
         }
         for (int i=0;i<b[NH];++i) {
             int c=b[HAND+i], t=type(c);
 #ifdef NATIVE_HEROES
-            if(i>=initial) {
-                if(pool_retain(c) || (effect_kw(c)&4) || phantom_retain(b,c) || inv_retain(b))b[HAND+kept++]=c;
-                else b[DISCARD+b[NS]++]=c;
-                continue;
-            }
+            if(i>=initial) {b[HAND+kept++]=c;continue;}
             if(b[FX_HEX]) {
                 if(ends_in_hand(t))b[EXHAUST+b[NX]++]=c;
                 continue;
@@ -1421,27 +1637,18 @@ struct Extension {
 #endif
             if(ends_in_hand(t) || t==Dazed || t==AscendersBane || t==Wither ||
                 t==H_Burn || t==H_Toxic || t==H_Infection || t==H_Beckon) continue;
-#ifdef NATIVE_HEROES
-            if(pool_retain(c) || (effect_kw(c)&4) || phantom_retain(b,c)) { b[HAND+kept++]=c; continue; }
-#endif
-#ifdef NATIVE_INVENTORY
-            if(inv_retain(b)) { b[HAND+kept++]=c; continue; }
-#endif
-            b[DISCARD+b[NS]++]=c;
+            b[HAND+kept++]=c;
         }
         b[NH]=kept;
-        b[NO_DRAW]=b[RINGING]=b[X_BOUND]=b[X_USED_BOUND]=0;
-        clear_bound();
+        b[RINGING]=b[FX_CURRENT_CARD]=0;
         b[STR]+=b[X_TENDER]; b[X_TENDER]=0;
+#ifdef NATIVE_SCHEDULER
+        inv_end_exhausts(b,b[NX]-exhaustedBefore);
+#endif
+        clear_bound();
         if(b[X_DISINTEGRATION]) ext_hurt(b,b[X_DISINTEGRATION]);
 #ifdef NATIVE_SCHEDULER
-        // Constrict belongs to the player's AfterSideTurnEnd, before
-        // poison can kill the applier at the start of the enemy side.
-        if(b[ENCOUNTER]==E_SlitheringStrangler) {
-            int j=b[FX_COUNT]-1;
-            if(b[enemy_slot(j)])ext_hurt(b,b[FX_STATUS+j]);
-        }
-        inv_end_exhausts(b,b[NX]-exhaustedBefore);
+        b[NO_DRAW]=0;
         if(b[HP] && !b.dead() && inv_extra_turn(b)) return;
         inv_begin_enemy_side(b);
         if(!b[HP] || b.dead())return;
@@ -1464,25 +1671,35 @@ struct Extension {
         // Block clears for all participants before any monster acts. Guardbot
         // must be able to protect the fabricator before it takes its own turn.
         int actors=b[FX_COUNT];
-        unsigned pending=0;
+        unsigned pending=0, flags=0;
+        if(b[ENCOUNTER]==E_CorpseSlugsWeak || b[ENCOUNTER]==E_CorpseSlugsNormal)
+            for(int j=0;j<actors;++j)b[FX_AGE+j]=0;
         if(b[ENCOUNTER]==E_FabricatorNormal) b[E0+SHIELD]=0;
         for(int rank=0;rank<actors && !b.dead();++rank) {
             int j=fx_order(b,rank,actors);
-            if (!(b[FX_REPLACED]&(1<<j))) enemy_turn(enemy_slot(j),pending);
+            if (!(b[FX_REPLACED]&(1<<j))) enemy_turn(enemy_slot(j),pending,flags);
         }
         // The dummy escapes after its third enemy side, independently of
         // player extra turns. Escape suppresses only the event tier reward.
         if(b[ENCOUNTER]>=E_BattlewornDummy1 && b[ENCOUNTER]<=E_BattlewornDummy3 &&
-           b[E0+LIFE] && b[HP] && !--b[FX_STATUS]) {
+           b[E0+LIFE] && b[HP] && !--b[FX_STATUS] && !inv_dies_before_intent(b,0)) {
             if(b.inv)b.inv[941*b.n]=1;
             b[E0+LIFE]=0;
             return;
         }
         if (!b[HP] || b[X_PENDING]) return;
-        start_turn(pending);
+        start_turn(pending,flags);
     }
 };
 
+// Constrict belongs to the player's PowerList::AfterSideTurnEnd,
+// before RelicList::AfterSideTurnEnd (ParryingShield) and enemy Poison.
+D void ext_constrict_end(Battle& b) {
+    if(b[ENCOUNTER]==E_SlitheringStrangler && b[HP] && !b.dead()) {
+        int j=b[FX_COUNT]-1;
+        if(b[enemy_slot(j)]) ext_hurt(b,b[FX_STATUS+j]);
+    }
+}
 D void ext_wither_after_play(Battle& b) {
     // WitheringPresence.AfterCardPlayed runs before the card is moved
     // from play. With a full hand its Wither enters discard first.
@@ -1496,12 +1713,22 @@ D void ext_unpowered(Battle& b,int e) {
     Extension{b}.after_external_damage(e);
 }
 
+D void ext_after_card_played(Battle& b, int c) {
+    if (b[ENCOUNTER]<9 || (b[FX_CURRENT_CARD]>>16)) return;
+    if (b[FX_CURRENT_CARD]&65535) --b[FX_CURRENT_CARD];
+    Extension{b}.after_card_played(c);
+}
 D void ext_after(Battle& b, int e) {
     if (b[e+KIND]==M_ThievingHopper && b[FX_STATUS] && b[FX_RECENT_HIT] && !--b[FX_STATUS]) {
-        b[FX_LAST]=fx_moves[b[e+MOVE]-FX_MOVE_BASE].next;
-        b[e+MOVE]=fx_first(M_ThievingHopper)+5;
+        if (fx_can_stun(b,e)) {
+            int move=b[e+MOVE];
+            if(move<FX_MOVE_BASE)move=fx_first(M_ThievingHopper);
+            b[FX_LAST]=fx_moves[move-FX_MOVE_BASE].next;
+            b[e+MOVE]=fx_first(M_ThievingHopper)+5;
+            b[e+DAMAGE]=b[e+HITS]=0;
+        }
     }
-    if (b[FX_CURL]) b[FX_ATTACKED]=1;
+    if (b[FX_CURL] && !b[FX_ATTACKED]) b[FX_ATTACKED]=1+(b[FX_CURRENT_CARD]&65535);
     if (b[e+KIND]==M_PhantasmalGardener && !b[FX_STATUS+fx_slot(e)] && b[FX_RECENT_HIT])
         b[FX_STATUS+fx_slot(e)]=1;
     Extension x{b};

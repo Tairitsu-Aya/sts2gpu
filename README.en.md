@@ -6,10 +6,10 @@
 
 | Single-GPU throughput | Reference comparison | Campaign coverage |
 | :--- | :--- | :--- |
-| **4.82 million decisions/s** | **4,092 runs · 836,356 decisions** | **6 characters · 3 acts · A0–A10** |
-| Pre-release A10 stress test on Colab G4 | Recorded checks matched the pinned sts2-sim | From starting choices and deck building to bosses |
+| **4.82 million decisions/s** | **65,536 adversarial battles · 4,026 live runs** | **6 characters · 3 acts · A0–A10** |
+| Pre-release A10 stress test on Colab G4 | Step-by-step checks matched pinned sts2-sim with zero state diffs | From starting choices and deck building to bosses |
 
-Throughput and reference agreement come from separate pre-release tests. Use the [timing example](#performance-and-validation) to measure the release on your GPU.
+Throughput numbers come from the pre-release Colab G4 benchmark; rule parity was verified on the current simulation sources against pinned sts2-sim. Use the [timing example](#performance-and-validation) to measure your own GPU.
 
 ## Why use sts2gpu?
 
@@ -97,7 +97,7 @@ Snapshots contain hidden draw order and RNG state. Use them for search and debug
 
 ## Performance and validation
 
-A pre-release Colab G4 run on one **NVIDIA RTX PRO 6000 Blackwell Server Edition** processed 121,930,408 decisions across 786,432 strict A10 starts in 25.288 seconds, averaging **4.82 million decisions/s**. Timing included fixed-policy action selection, simulation and state collection. It excluded initialization, first compilation and neural network training. The batch recorded zero invalid actions, zero structural errors and 13 timeouts.
+In an earlier Colab G4 benchmark on one **NVIDIA RTX PRO 6000 Blackwell Server Edition**, 786,432 strict A10 starts processed 121,930,408 decisions in 25.288 seconds, averaging **4.82 million decisions/s**. Timing included fixed-policy action selection, simulation and state collection, and excluded initialization, first compilation and neural network training; the batch recorded zero invalid actions, zero structural errors and 13 timeouts. This update focuses on rule fixes and parity while further GPU throughput optimization is ongoing.
 
 <details>
 <summary><strong>Measure your own GPU</strong> · Change the batch size to compare throughput</summary>
@@ -132,7 +132,12 @@ print(f"invalid={invalid}, truncated={truncated}")
 
 </details>
 
-A separate comparison with [iRyougi/sts2-sim v0.115.0.0](https://github.com/iRyougi/sts2-sim/tree/b761177e0d8b78b850922df14f07a290c945295b) matched the recorded state checks, 15 RNG stream counters and terminal results across 4,092 pre-release runs. The public distribution uses the same simulation rule sources and was compiled separately offline. Neither full study has been repeated on the released wheel. See [validation scope](docs/validation.md).
+Rule parity was checked against [iRyougi/sts2-sim v0.115.0.0](https://github.com/iRyougi/sts2-sim/tree/b761177e0d8b78b850922df14f07a290c945295b) for standard solo A0–A10 runs:
+
+- **Adversarial and unit checks**: 512 combat edge-case scenarios across 128 seeds (65,536 battles) and 51 relic, deck and route scenarios across 128 seeds (6,528 checks) all matched C# step by step, alongside 212 passing unit tests.
+- **Campaign matrix**: Across a 27-cohort campaign matrix (8,160 runs, 1.46M steps, 194M state checks), all 13 live rerun and unseen blind cohorts matched **4,026 / 4,026** with zero state diffs or unmapped actions (including a 330-run unseen blind holdout, plus a separate 66-run cross-character blind check matching 66 / 66); the 14 archived locked-action cohorts also had zero state errors or unmapped actions, with only older recorded actions that became illegal after fixing rule bugs.
+
+Scope is limited to standard solo A0–A10 within the documented pile and deck limits and excludes multiplayer, mods and the commercial client. The distributed source omits separate training kernels and compiles offline with NVRTC for `compute_80` and `compute_120`. See [validation scope](docs/validation.md).
 
 To verify a complete campaign from the source checkout, run the following test. It replays a 594-decision Defect win in a CUDA Graph and checks the final floor, HP, act and outcome.
 

@@ -8,8 +8,9 @@ enum SpecialField {
     SP_LULLABY, SP_SONG, SP_VIOLENT, SP_SADNESS, SP_MONOLOGUE, SP_TEMP_STR,
     SP_PREV_STARS, SP_CURRENT, SP_ARROW_SHOT, SP_ARSENAL, SP_LAST_DAMAGE,
     SP_HITS=680, SP_CONQUEROR=686, SP_ATTACHED=692, SP_REMAIN=698, SP_DISLIKE=704,
-    SP_BIRTH=710, SP_LAST=740
+    SP_BIRTH=710, SP_LAST=740, SP_STAR_X=953, SP_STAR_SPENT=954
 };
+static_assert(SP_STAR_SPENT==954,"player_cards slots 953..954");
 
 // The upper six rows belong to the native host's end-turn and free-card
 // controls. Candidate bindings are storage coordinates, never exposed to the
@@ -38,6 +39,9 @@ D bool sp_shoot_tag(int t) {
         default:return false;
     }
 }
+D void sp_unlock_arrow(Battle& b,int c) {
+    if(!b[SP_ARROWS] && sp_shoot_tag(type(c))) b[SP_ARROWS]=1;
+}
 D int sx_remove(Battle& b,int pile,int i) {
     int start=sp_pile(b,pile);
     int c=b[start+i];
@@ -47,10 +51,12 @@ D int sx_remove(Battle& b,int pile,int i) {
     return c;
 }
 D void sx_hand(Battle& b,int c) {
+    sp_unlock_arrow(b,c);
     if(b[NH]<10) b[HAND+b[NH]++]=c;
     else b[DISCARD+b[NS]++]=c;
 }
 D void sx_top(Battle& b,int c) {
+    sp_unlock_arrow(b,c);
     if(b[TOP]) --b[TOP];
     else for(int j=b[ND];j>0;--j) b[DRAW+j]=b[DRAW+j-1];
     b[DRAW+b[TOP]]=c; ++b[ND];
@@ -60,17 +66,18 @@ D void sx_top(Battle& b,int c) {
 // the Strikes that were already in draw for this operation.
 B_SLOW void sx_partial_shuffle(Battle& b) {
     int old=b[ND],top[4],pos[4];
-    for(int k=0;k<old;++k) {
-        int c=top[k]=b[DRAW+b[TOP]+k], key=sort_key(c);
-        int rank=0;
-        for(int j=0;j<b[NS];++j)rank+=sort_key(b[DISCARD+j])<=key;
-        for(int j=0;j<old;++j) {
-            int other=sort_key(b[DRAW+b[TOP]+j]);
-            rank+=other<key || (j<k && other==key);
-        }
-        pos[k]=rank;
+    if(old+b[NS]>PILE_CAP){b[X_CAPACITY]=40000+__LINE__;return;}
+    int original=b[NS];
+    for(int k=0;k<old;++k)b[DISCARD+b[NS]++]=top[k]=b[DRAW+b[TOP]+k];
+    // List.Sort is unstable above 16 items. Sort an index permutation
+    // with the same comparison and pivot rules as the actual shuffle.
+    if(old) {
+        PileWork order{b};
+        for(int j=0;j<b[NS];++j)order[j]=j;
+        sort_models(b[NS],[&](int j)->int&{return order[j];},
+                    [&](int j){return b[DISCARD+j];},b[X_CHAINS]!=0,&b);
+        for(int j=0;j<b[NS];++j)if(order[j]>=original)pos[order[j]-original]=j;
     }
-    for(int k=0;k<old;++k)b[DISCARD+b[NS]++]=top[k];
     // Track the permutation on a copy. Only Battle::shuffle commits the RNG.
     if(old) {
         Rng parent,child;
@@ -125,6 +132,13 @@ D int sx_code(Battle& b,int j) {
 D int sx_sort_key(int c) {
     return (card_grade(type(c))+1)*100000000+sort_key(c);
 }
+D int sx_sort_key(Battle& b,int c) {
+    int k=sort_key(c);
+#ifdef NATIVE_INVENTORY
+    if(type(c)!=N_DingyDagger) k=(k&~65535)|inv_sort_suffix(b,c);
+#endif
+    return (card_grade(type(c))+1)*100000000+k;
+}
 D u64 paged_choices(int n,int page) {
     int start=page*61;
     int count=min(61,positive(n-start));
@@ -148,22 +162,27 @@ D void special_choose(Battle& b,int a) {
         bool removed=false;
         switch(t) {
             case N_Quasar: sp_generate(b,c); break;
-            case N_Guards:b[HAND+slot]=2*N_MinionSacrifice+1+u;break;
+            case N_Guards:b[HAND+slot]=2*N_MinionSacrifice+1+u;inv_generated(b,b[HAND+slot],true);break;
             case N_Begone:case N_Florescence:
-                b[HAND+slot]=2*(t==N_Begone?N_MinionStrike:N_TheShot)+1+u;break;
-            case N_Charge:b[DRAW+b[TOP]+slot]=2*N_MinionDiveBomb+1+u;break;
+                b[HAND+slot]=2*(t==N_Begone?N_MinionStrike:N_TheShot)+1+u;
+                inv_generated(b,b[HAND+slot],true);break;
+            case N_Charge:b[DRAW+b[TOP]+slot]=2*N_MinionDiveBomb+1+u;inv_generated(b,b[DRAW+b[TOP]+slot],true);break;
             case N_DecisionsDecisions:
                 b[SX_PLAY3]=sx_remove(b,0,slot);break;
             case N_HeirloomHammer: sp_generate(b,c);break;
             case N_Glimmer:case N_PhotonCut: sx_top(b,sx_remove(b,0,slot));break;
             case N_WahKi:case N_CosmicIndifference: sx_top(b,sx_remove(b,2,slot)); break;
-            case N_Tyranny:b[EXHAUST+b[NX]++]=sx_remove(b,0,slot); removed=true; break;
+            case N_Tyranny:{
+                int ex=sx_remove(b,0,slot);
+                b[EXHAUST+b[NX]++]=ex;sp_unlock_arrow(b,ex);inv_fire_exhaust(b,1); removed=true; break;
+            }
             case N_ForegoneConclusion:case N_LockedIn:case N_KiChant:
                 sx_hand(b,sx_remove(b,1,slot));removed=true;
                 if(t==N_KiChant) {
                     int rest=b[SX_N]-1;
                     for(int i=0;i<rest && b[ND];++i) {
-                        b[DISCARD+b[NS]++]=sx_remove(b,1,0);
+                        int d=sx_remove(b,1,0);
+                        b[DISCARD+b[NS]++]=d; sp_unlock_arrow(b,d);
                         inv_discard(b);
                     }
                 }
@@ -179,23 +198,31 @@ D void special_choose(Battle& b,int a) {
     if(a && --b[SX_LEFT]>0 && b[SX_N]) return;
     b[SX_PENDING]=0;
     if(b[SX_DEFER]) {
-        // Violent Chord is an AfterCardPlayed hook. Do not spend its
-        // target roll until the last pending selection has resolved.
-        if((b[SP_FIRST]&1) && b[SP_VIOLENT] && !b.dead() && b[HP]) {
-            Route r=inv_route(b); inv_random_damage(b,r,b[SP_VIOLENT]);
-        }
         // Resolve the result pile from the played card before Razor
         // Tooth upgrades it. Locked In loses Exhaust on upgrade.
         int played=b[SX_DEFER]; b[SX_DEFER]=0;
-        bool exhausted=effect_exhaust(b,played,effect_kw(played)&1);
+        Route r=inv_route(b);
+        bool exhausted=effect_exhaust(b,played,effect_kw(played)&1) || (r[I_REPLAY]&2);
         int card=inv_deferred_card(b,played);
-        if(exhausted) {
-            b[EXHAUST+b[NX]++]=card; Route r=inv_route(b); inv_exhausts(b,r,1);
-        } else final_discard(b,card);
+        inv_finish_attack_selection(b,card);
+        // Violent Chord is an AfterCardPlayed hook. Do not spend its
+        // target roll until the last pending selection has resolved.
+        if((b[SP_FIRST]&1) && b[SP_VIOLENT] && !b.dead() && b[HP]) {
+            inv_random_damage(b,r,b[SP_VIOLENT]);
+        }
+        if(!r[I_DELAYED] && !orb_feral_take(b,card)) {
+            if(exhausted) {
+                b[EXHAUST+b[NX]++]=card; inv_exhausts(b,r,1);
+            } else final_discard(b,card);
+        }
+        if(played_kind(card)==1) skill_calamity(b);
+        if(inv_finish_deferred_play(b)) effect_finish_deferred(b,card);
+        if(!(b[FX_CURRENT_CARD]>>16)) ext_after_card_played(b,card);
+        if(!b[SX_DEFER_DRAW]) inv_try_top(b);
     }
     if(b[SX_DEFER_DRAW]) {
         int n=b[SX_DEFER_DRAW]; b[SX_DEFER_DRAW]=0;
-        b.draw(n);
+        b.draw(n,true);
     }
 }
 // CardPoolFilters.IsVisuallyColorless includes event exceptions and all tokens.
@@ -237,9 +264,11 @@ D void sx_offer(Battle& b,int t,int c,int pile,int n=1,int limit=PILE_CAP) {
             if(t==N_LockedIn && !sp_shoot_tag(type_id)) continue;
             if(count==PILE_CAP) { b[X_CAPACITY]=40000+__LINE__;return; }
             int j=count++;
-            if(pile==CH_DRAW) {
-                int key=sx_sort_key(card);
-                while(j>0 && sx_sort_key(b[start+sx_binding(b,j-1)])>key) {
+            // FromCombatPile preserves the physical order for a mandatory
+            // whole-pile take. Only a selectable subset is sorted.
+            if(pile==CH_DRAW && min(limit,b[ND])>n) {
+                int key=sx_sort_key(b,card);
+                while(j>0 && sx_sort_key(b,b[start+sx_binding(b,j-1)])>key) {
                     sx_binding(b,j)=sx_binding(b,j-1);--j;
                 }
             }
@@ -276,7 +305,7 @@ D void sx_sample(Battle& b,int c,int count,bool shoot=false) {
         int id=ids[i], t=type(c);
         if(!card_enabled(id)) {r.unsupported(3,id);return;}
         int card=2*id+1+((t==N_Quasar || t==N_ManifestAuthority) && upgraded(c));
-        if(shoot) card|=1<<24;
+        if(shoot) card=inv_turn_free(card);
         if(t==N_Quasar) b[SX_OPTIONS+b[SX_N]++]=card;
         else sp_generate(b,card);
     }
@@ -290,17 +319,36 @@ D void special_control(Battle& b) {
     if (!b[SX_PLAY3] || b[SX_PENDING] || b.pending_discard() || !b[HP] || b.dead()) return;
     int c=b[SX_PLAY3]; b[SX_PLAY3]=0;
     Route r=inv_route(b);
+    bool veto=(b[SX_BLUNT] && !b[SX_ENCORE]) || !ext_playable(b,c) ||
+              (b[RINGING] && b[PLAYED]) || (b[X_SLOTH] && b[PLAYED]>=3) ||
+              (type(c)==N_GrandFinale && b[ND]) ||
+              ((r[R_ACT2_CHOSEN]==200 || r[R_ACT3_CHOSEN]==200) && b[PLAYED]>=6);
+    if(b[PLAYED]>=3) for(int j=0;j<b[NH];++j) veto|=type(b[HAND+j])==N_Normality;
+    int passes=veto?0:(b[SX_ENCORE]?min(3,b[SX_ENCORE]):3);
     int e=E0;
-    if (skill_targets_one(b,type(c))) {
-        int targets=0;
-        for(int j=0;j<6;++j) if(b[enemy_slot(j)]) targets|=1<<j;
-        if(!targets) return;
-        int rank=r.roll_stream(R_COMBAT_TARGETS,__popc(targets));
-        for(int j=0;j<rank;++j) targets&=targets-1;
-        e=enemy_slot(__ffs(targets)-1);
+    if(passes && skill_targets_one(b,type(c))) {
+        int n=0,actors=b[ENCOUNTER]>=20?b[FX_COUNT]:2;
+        for(int j=0;j<actors;++j) n+=ext_target(b,enemy_slot(j));
+        if(!n) passes=0;
+        else {
+            int rank=r.roll_stream(R_COMBAT_TARGETS,n);
+            for(int j=0;j<actors;++j) {
+                e=enemy_slot(fx_order(b,j,actors));
+                if(ext_target(b,e) && !rank--) break;
+            }
+        }
     }
-    r[I_SENTINEL]=c|I_FREE; r[I_X_CAPTURE]=0;
-    inv_sequence(b,r,10,e,c,2,0,false);
+    if(!passes) {
+        if(effect_exhaust(b,c,effect_kw(c)&1)) {
+            b[EXHAUST+b[NX]++]=inv_deferred_card(b,c);
+            inv_exhausts(b,r,1);
+        } else final_discard(b,inv_deferred_card(b,c));
+        return;
+    }
+    r[I_SENTINEL]=c;
+    if(card_index[type(c)].cost==-2) r[I_SKIPPED_COST]=b[ENERGY];
+    inv_sequence(b,r,10,e,c,passes-1,0,false);
+    r[I_SKIPPED_COST]=0;
 }
 D void special_drawn(Battle& b,int card) {
     if(!b[NH]) return;
@@ -508,11 +556,18 @@ D bool special_card(int t) {
 }
 D bool special_can(Battle& b,int c) {
     int t=type(c);
-    if(b[SX_BLUNT]) return false;
-    return t!=N_Sadness && (b.free_play() || (c&(1<<28)) || b[H_STARS]>=card_index[t].stars);
+    if(b[SX_BLUNT] && !b[SX_ENCORE]) return false;
+    return t!=N_Sadness && (b.free_play() || inv_star_free(c) || b[H_STARS]>=card_index[t].stars);
+}
+D int special_local_cost(Battle& b,int c,int raw) {
+    if(type(c)==N_KinglyKick) return raw-(
+#ifdef NATIVE_NECRO
+        nc_enlightened(b,c)?min((c>>16)&255,inv_ext_read(b,c,0,255)):
+#endif
+        ((c>>16)&255));
+    return raw;
 }
 D int special_cost(Battle& b,int c,int raw) {
-    if(type(c)==N_KinglyKick) return positive(raw-((c>>16)&255));
     if(type(c)==N_Coda) return positive(raw-2*__popc(b[SP_MELODY]));
     if (type(c)==N_ChoLimbs && (b[SP_MELODY]&5)) return positive(raw-2);
     return raw;
@@ -554,7 +609,7 @@ D void sp_generate(Battle& b,int card) {
     if(!Extension{b}.capacity(1)) return;
     if(b[NH]<10) b[HAND+b[NH]++]=card;
     else b[DISCARD+b[NS]++]=card;
-    if(type(card)==N_Sadness) { ++b[SP_SADNESS]; b[BLOCK]+=b[SX_ALL_WELL]; }
+    if(type(card)==N_Sadness) { ++b[SP_SADNESS]; {Route r=inv_route(b);effect_unpowered_block(b,r,b[SX_ALL_WELL]);} }
     inv_generated(b,card);
 }
 D void sp_retrieve(Battle& b,int slot,int t) {
@@ -591,10 +646,16 @@ D void sp_gain_block(Battle& b,int c,int base,int count=1) {
 }
 D void sp_victims(Battle& b,int damage,bool unpowered) {
     if(!damage) return;
-    int mask=0;
-    for(int j=0;j<6;++j) if(ext_target(b,enemy_slot(j))) mask|=1<<j;
-    for(int j=0;j<6 && b[HP];++j) if(mask&(1<<j))
-        b.hit(enemy_slot(j),damage,b[SHRINK],unpowered);
+    // All victims of one attack use the same pre-death Shrink modifier.
+    int mask=0,shrink=b[SHRINK],actors=b[ENCOUNTER]>=20?b[FX_COUNT]:2;
+    for(int j=0;j<actors;++j) {
+        int slot=fx_order(b,j,actors);
+        if(ext_target(b,enemy_slot(slot))) mask|=1<<slot;
+    }
+    for(int j=0;j<actors && b[HP];++j) {
+        int slot=fx_order(b,j,actors);
+        if(mask&(1<<slot)) b.hit(enemy_slot(slot),damage,shrink,unpowered);
+    }
 }
 D void sp_arrow_view(Battle& b) {
     b[H_ARROW_TARGET]=b[H_HITS_LEFT]=0;
@@ -620,8 +681,9 @@ D void special_after_hit(Battle& b,int e,bool unpowered) {
     int j=fx_slot(e);
     if(!unpowered && !b[H_OSTY_ATTACK]) {
         ++b[SP_HITS+j];
-        if(b[SX_GAZE] && b[e] && !inv_artifact(b,j)) {
-            b[e+POWER]-=b[SX_GAZE];inv_route(b)[I_SHACKLE+j]+=b[SX_GAZE];
+        if(b[SX_GAZE] && !b.dead() && (b[e] || (b[ENCOUNTER]>=20 && ext_preserve_dead(b,e))) && !inv_artifact(b,j)) {
+            b[e+POWER]-=b[SX_GAZE];Route owner=inv_route(b);inv_temp_loss(b,owner,j,b[SX_GAZE],TL_GAZE);
+            nc_debuff_applied(b,e);
         }
     }
     if (b[SP_ATTACHED+j]) {
@@ -633,19 +695,21 @@ D void special_after_hit(Battle& b,int e,bool unpowered) {
         b[SP_HITS+j]=0;
     }
 }
-D int special_damage(Battle& b,int e,int base) {
+D int special_aim_bonus(Battle& b) { return b[SP_ARROW_SHOT]>1 ? b[SP_ARROW_SHOT]-1 : 0; }
+D int special_damage(Battle& b,int e,int base,long long scale,long long denom) {
     int j=fx_slot(e), t=type(b[SP_CURRENT]);
-    if (t==N_Anguish) base+=(6+2*upgraded(b[SP_CURRENT]))*b[SP_SADNESS];
-    if (t==N_SovereignBlade && b[SP_CONQUEROR+j]) base*=2;
-    if (b[SP_ATTACHED+j] && t==N_WahHammer) base*=2;
+    long long num=base, sp_denom=1;
+    if (t==N_Anguish) num+=(6+2*upgraded(b[SP_CURRENT]))*b[SP_SADNESS];
+    if (t==N_SovereignBlade && b[SP_CONQUEROR+j]) num*=2;
+    if (b[SP_ATTACHED+j] && t==N_WahHammer) num*=2;
     if (b[SP_ARROW_SHOT]) {
-        base*=max(1,b[SP_QUIETUS]);
-        base=base*(100+b[SP_HONING])/100;
-        base=base*(100+b[SP_DISLIKE+j])/100;
+        num*=max(1,b[SP_QUIETUS]);
+        if(b[SP_HONING]) { num*=100+b[SP_HONING]; sp_denom*=100; }
+        if(b[SP_DISLIKE+j]) { num*=100+b[SP_DISLIKE+j]; sp_denom*=100; }
     }
-    if(b[SP_ATTACHED+j]) base=base*(100+b[SP_SERRATED])/100;
-    b[SP_LAST_DAMAGE]=base;
-    return base;
+    if(b[SP_ATTACHED+j] && b[SP_SERRATED]) { num*=100+b[SP_SERRATED]; sp_denom*=100; }
+    b[SP_LAST_DAMAGE]=int(num/sp_denom);
+    return int((num*scale)/(denom*sp_denom));
 }
 
 D bool special_shoot(Battle& b,int e,int damage,int repeats,int aim_multiplier) {
@@ -653,16 +717,24 @@ D bool special_shoot(Battle& b,int e,int damage,int repeats,int aim_multiplier) 
     if (b[SP_AWAY]>=b[SP_ARROWS] || !b[e] || repeats<1) return false;
     int j=fx_slot(e);
     sp_retrieve(b,2,N_WhistlingArrows);
-    int boosted=damage+b[H_AIM]*aim_multiplier;
     if(repeats>1 && inv_has(inv_route(b),IR_Thumbscrew))++repeats;
-    b[SP_ARROW_SHOT]=1;
-    for(int hit=0;hit<repeats && b[e] && b[HP];++hit) b.hit(e,boosted,b[SHRINK]);
+    b[SP_ARROW_SHOT]=1+positive(b[H_AIM])*aim_multiplier;
+    for(int hit=0;hit<repeats && b[e] && b[HP];++hit) b.hit(e,damage,b[SHRINK]);
     b[H_AIM]=b[SP_QUIETUS]=b[SP_DISLIKE+j]=b[SP_ARROW_SHOT]=0;
     if(b[SX_SHOW]) {
-        if(!b[e+LIFE]) {
-            Route r=inv_route(b);
-            for(int i=0;i<r[R_SIZE];++i) if(type(r[R_DECK+i])==N_ShowOff)
-                r[R_DECK+i]+=b[SX_SHOW]<<16;
+        Route r=inv_route(b);
+        int handle=0;
+        for(int i=0;i<r[R_SIZE];++i) {
+            int &deck=r[R_DECK+i];
+            if(type(deck)!=N_ShowOff)continue;
+            if(++handle>REPLAY_MAX) {b[X_CAPACITY]=40000+__LINE__;break;}
+            int &pending=r.show_pending(handle);
+            if(!b[e+LIFE] && fatal_allowed(b,e) && pending) {
+                int bonus=((deck>>16)&255)+pending;
+                if(bonus>255)b[X_CAPACITY]=40000+__LINE__;
+                else deck=(deck&~(255<<16))|(bonus<<16);
+            }
+            pending=0;
         }
         b[SX_SHOW]=0;
     }
@@ -707,10 +779,7 @@ D void special_turn(Battle& b) {
     b[SX_REFLECT]=positive(b[SX_REFLECT]-1);
     Route r=inv_route(b);
     r[I_STRETCH]+=b[SX_HIDDEN];
-    r[I_THORNS]=positive(r[I_THORNS]-b[SX_THORNS]); b[SX_THORNS]=0;
-    b.draw(b[SX_ENNUI]+b[SX_TYRANNY]);
     if(b[SX_ECSTASY]) sp_transform_sadness(b,2*N_Joy+1,b[SX_ECSTASY]);
-    if(b[SX_TYRANNY]) sx_offer(b,N_Tyranny,0,CH_HAND,b[SX_TYRANNY]);
     b[SP_SKILLS]=b[SP_MELODY]=b[SP_BLUEDOT_PAID]=b[SP_FIRST]=0;
     for(int j=0;j<6;++j) b[SP_HITS+j]=0;
     b[ENERGY]+=b[SP_ENERGY]; b[SP_ENERGY]=0;
@@ -720,6 +789,7 @@ D void special_turn(Battle& b) {
     if(b[SP_GENESIS]) sp_victims(b,b[SP_HOLE],true);
     b[SP_STARS]=0;
     if(b[SP_DRAW]) { b.draw(b[SP_DRAW]); b[SP_DRAW]=0; }
+    if(b[SX_TYRANNY]) sx_offer(b,N_Tyranny,0,CH_HAND,b[SX_TYRANNY]);
     if(b[SP_FURNACE]) special_forge(b,b[SP_FURNACE]);
     b[H_AIM]+=b[SP_ARCHERY];
 }
@@ -731,7 +801,7 @@ D void special_end(Battle& b) {
     if(b[SX_END_STAGE]<2 && b[ND] && type(b[DRAW+b[TOP]])==N_IAmInvincible) {
         sx_top_auto(b,1);inv_resume(b,r);
     }
-    while(played<min(CAP,b[SX_SIMPLE]) && b[HP] && !b.dead() && !b.pending_discard() && !r[I_PROMPT]) {
+    while(played<min(CAP,b[SX_SIMPLE]) && !b.pending_discard() && !r[I_PROMPT]) {
         int best=999999, mask=0;
         for(int i=0;i<b[NH];++i) {
             int c=b[HAND+i], t=type(c);
@@ -742,6 +812,8 @@ D void special_end(Battle& b) {
         }
         if(!mask) break;
         int index=r.roll_stream(R_COMBAT_CARD_SELECTION,__popc(mask));
+        // Simpleton samples first, then checks whether it can autoplay.
+        if(!b[HP] || b.dead()){++played;continue;}
         for(int k=0;k<index;++k) mask&=mask-1;
         ++played;
         sx_auto(b,sx_remove(b,0,__ffs(mask)-1)); inv_resume(b,r);
@@ -751,26 +823,43 @@ D void special_end(Battle& b) {
     b[SP_QUIETUS]=0;
     b[STR]-=b[SP_TEMP_STR];
     b[SP_MONOLOGUE]=b[SP_TEMP_STR]=0;
-    for(int j=0;j<6;++j) b[SP_CONQUEROR+j]=positive(b[SP_CONQUEROR+j]-1);
 }
 D void special_before(Battle& b,int c,int e) {
     Route r=inv_route(b);
-    if(!r[I_REPLAY] && r[I_PAID]>0) {
+    int spent=inv_energy_spent(b);
+    if(spent>0) {
         int old[4];
         for(int j=0;j<4;++j){old[j]=b[SX_ORBIT0+j];b[SX_ORBIT0+j]=0;}
         for(int j=0;j<4;++j) if(old[j]) {
-            int paid=j+r[I_PAID];
+            int paid=j+spent;
             b[ENERGY]+=old[j]*(paid/4);b[SX_ORBIT0+paid%4]+=old[j];
         }
     }
-    if(b[SX_ENCORE] && !--b[SX_ENCORE]) b[SX_BLUNT]=1;
+    if(b[SX_ENCORE]) { --b[SX_ENCORE]; ++b[SX_BLUNT]; }
     b[SP_CURRENT]=c;
-    b[SP_PREV_STARS]=b[H_STARS];
     int t=type(c), melody=sp_melody(t);
+    if(!r[I_REPLAY]) {
+        if(t==N_Stardust) {
+            int stars_now=b[H_STARS];
+            b[SP_STAR_X]=stars_now;
+            if(inv_manual_play(b) && !r[I_COPY_ACTIVE]) {
+                b[SP_STAR_SPENT]=stars_now; b[H_STARS]=0;
+            } else b[SP_STAR_SPENT]=0;
+        } else {
+            b[SP_STAR_X]=0;
+            int star_cost=t>=76?card_index[t].stars:(t>=40?pool_star_cost(t):(t==H_FallingStar?2:0));
+            b[SP_STAR_SPENT]=(!inv_star_free(r[I_CURRENT]) && !b.free_play() && !r[I_COPY_ACTIVE])?star_cost:0;
+        }
+    }
     b[SP_FIRST]=melody&~b[SP_MELODY];
     b[SP_MELODY]|=melody;
-    if (!b.free_play() && !(inv_route(b)[I_CURRENT]&I_FREE)) b[BLOCK]+=b[SP_CHILD]*card_index[t].stars;
-    b[H_STARS]+=b[SP_THRONE];
+    if (!r[I_REPLAY] && b[SP_CHILD] && b[SP_STAR_SPENT]>0) effect_unpowered_block(b,r,b[SP_CHILD]*b[SP_STAR_SPENT]);
+    if(b[SP_THRONE]) {
+        b[H_STARS]+=b[SP_THRONE];
+        b[SP_GAINED]+=b[SP_THRONE];
+        if(b[SP_HOLE] && !b.dead() && b[HP]) sp_victims(b,b[SP_HOLE],true);
+    }
+    b[SP_PREV_STARS]=b[H_STARS];
 }
 
 D void sp_transform_sadness(Battle& b,int replace,int limit) {
@@ -783,7 +872,10 @@ D void sp_transform_sadness(Battle& b,int replace,int limit) {
     for(int i=count-1;i>0;--i) {
         int j=child.index(i+1),tmp=slots[i]; slots[i]=slots[j]; slots[j]=tmp;
     }
-    for(int i=0;i<min(count,limit);++i) b[HAND+slots[i]]=replace;
+    for(int i=0;i<min(count,limit);++i) {
+        b[HAND+slots[i]]=replace;
+        inv_generated(b,replace,true);
+    }
 }
 D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
                     int& extra,int& vuln,int& weak,int& self,bool& power,bool& exhaust,
@@ -804,14 +896,16 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             for(int i=b[NH];i<10;++i) sp_generate(b,2*N_Debris+1);
             break;
         case N_CrushUnder:case N_DyingStar:case N_Resonance: {
-            int loss=t==N_CrushUnder?1+u:t==N_DyingStar?9+2*u:1;
+            int base_loss=t==N_CrushUnder?1+u:t==N_DyingStar?9+2*u:1;
             if(t==N_Resonance) b[STR]+=1+u;
             else sp_victims(b,t==N_CrushUnder?8+u:9+2*u,false);
             for(int k=0;k<6;++k) {
                 int enemy=enemy_slot(k);
                 if(b[enemy] && !inv_artifact(b,k)) {
+                    int loss=inv_debuff_value(b,base_loss);
                     b[enemy+POWER]-=loss;
-                    if(t!=N_Resonance) r[I_SHACKLE+k]+=loss;
+                    if(t!=N_Resonance) inv_temp_loss(b,r,k,loss,t==N_CrushUnder?TL_CRUSH:TL_STAR);
+                    nc_debuff_applied(b,enemy);
                 }
             }
             break;
@@ -819,9 +913,13 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_DecisionsDecisions:b.draw(3+2*u);sx_offer(b,t,c,CH_HAND);break;
         case N_ForegoneConclusion:b[SX_FOREGONE]+=2+u;break;
         case N_Glimmer:b.draw(3+u);sx_offer(b,t,c,CH_HAND);break;
-        case N_Glitterstream:
+        case N_Glitterstream:{
+            int next_blk=skill_block(b,c,inv_block(b,c,5+2*u));
+            next_blk=b[ENCOUNTER]>=9?ext_block(b,next_blk):(b[X_FRAIL]?next_blk*3/4:next_blk);
+            r[I_NEXT_BLOCK]+=next_blk;
             block=11+2*u;
-            r[I_NEXT_BLOCK]+=ext_block(b,positive(5+2*u+r[I_DEX]+r[I_STRETCH]));break;
+            break;
+        }
         case N_Guards: {
             // Guards.OnPlay in sts2-sim 0.115 (#96) selects the empty
             // subset. It still pays, triggers skill hooks, and exhausts.
@@ -829,9 +927,9 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             if(r[R_INTERACTIVE])sx_offer(b,t,c,CH_HAND,b[NH]);
             break;
         }
-        case N_GuidingStar:dmg=12+u;b[SP_DRAW]+=2+u;break;
+        case N_GuidingStar:dmg=12+u;b[STATE_SIZE+171]+=2+u;break;
         case N_HeavenlyDrill:
-            spend+=inv_has(r,IR_Chemical)?2:0;
+            spend+=inv_x_bonus(b);
             repeats=spend>=4?2*spend:spend;dmg=8+2*u;break;
         case N_HeirloomHammer:
             b.hit(e,20+5*u,b[SHRINK]);sx_offer(b,t,c,CH_HAND);break;
@@ -874,7 +972,7 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             break;
         case N_Coda:dmg=45+15*u;break;
         case N_Ecstasy:++b[SX_ECSTASY];break;
-        case N_Encore:++b[ENERGY];extra=2+u;++b[SX_ENCORE];break;
+        case N_Encore:++b[ENERGY];extra=2+u;break;
         case N_Ennui:b[SX_ENNUI]+=2+u;++b[SX_SADNESS];break;
         case N_HiddenRoots:b[SX_HIDDEN]+=3+u;break;
         case N_KiChant: {
@@ -889,7 +987,12 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_MythicForm:++b[SX_MYTHIC];break;
         case N_RainShot:special_shoot(b,e,12+3*u,1,1);break;
         case N_Rummage:b.draw(3+u);sp_generate(b,2*N_Sadness+1);break;
-        case N_ShowOff:b[H_AIM]+=5+((c>>16)&255);b[SX_SHOW]+=3+u;break;
+        case N_ShowOff:{
+            b[H_AIM]+=5+((c>>16)&255);b[SX_SHOW]+=3+u;
+            int handle=raw_type(c)>=REPLAY_FIRST?(raw_type(c)-REPLAY_FIRST)/REPLAY_FAMILIES+1:0;
+            if(handle && handle<=REPLAY_MAX)r.show_pending(handle)+=3+u;
+            break;
+        }
         case N_Simpleton:b[SX_SIMPLE]+=1+u;break;
         case N_WahKi:
             for(int k=0;k<2+int(inv_has(r,IR_Thumbscrew)) && b[e];++k)b.hit(e,3+u,b[SHRINK]);
@@ -900,13 +1003,8 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             int group=(c>>16)&127;
             if (group>SP_LAST-SP_BIRTH) { b[X_CAPACITY]=40000+__LINE__; return; }
             int base=10+b[SP_FORGED]-b[SP_BIRTH+group];
-            for(int n=0;n<=b[SP_SAGE] && !b.dead() && b[HP];++n) {
-                if(n) {
-                    // Sword Sage replays the card rather than increasing a
-                    // single attack's hit count. Slow counts each replay.
-                    ++b[PLAYED];
-                    b[H_STARS]+=b[SP_THRONE];
-                }
+            {
+                // Replays are scheduled alongside Echo Form in inv_play.
                 if(b[SP_SEEK]) sp_victims(b,base,false);
                 else if(b[e]) b.hit(e,base,b[SHRINK]);
                 if(b[SP_PARRY]) sp_gain_block(b,c,b[SP_PARRY]);
@@ -927,19 +1025,19 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_SpoilsOfBattle: special_forge(b,6+3*u); extra=2; break;
         case N_BigBang: b.draw(1); ++b[H_STARS]; ++b[ENERGY]; special_forge(b,5); break;
         case N_Conqueror:
-            if(!inv_artifact(b,j)) ++b[SP_CONQUEROR+j];
+            if(!inv_artifact(b,j)) { b[SP_CONQUEROR+j]+=inv_debuff_value(b,1); nc_debuff_applied(b,e); }
             special_forge(b,3+2*u); break;
         case N_Bulwark: block=12+3*u; special_forge(b,10+3*u); break;
         case N_Furnace: b[SP_FURNACE]+=5+2*u; break;
         case N_SwordSage: ++b[SP_SAGE]; break;
-        case N_SeekingEdge: ++b[SP_SEEK]; special_forge(b,7+4*u); break;
+        case N_SeekingEdge: b[SP_SEEK]+=1+4*u; special_forge(b,7+4*u); break;
         case N_Parry: b[SP_PARRY]+=10+4*u; break;
         case N_Genesis: b[SP_GENESIS]+=2+u; break;
         case N_HiddenCache: ++b[H_STARS]; b[SP_STARS]+=3+u; break;
-        case N_Glow: b[H_STARS]+=1+u; extra=1; ++b[SP_DRAW]; break;
+        case N_Glow: b[H_STARS]+=1+u; extra=1; ++b[STATE_SIZE+171]; break;
         case N_Radiate: dmg=3+u; repeats=b[SP_GAINED]; aoe=true; break;
         case N_ShiningStrike: dmg=8+3*u; b[H_STARS]+=2; break;
-        case N_KnockoutBlow: b.hit(e,30+8*u,b[SHRINK]); if(!b[e]) b[H_STARS]+=5; break;
+        case N_KnockoutBlow: if(b.hit(e,30+8*u,b[SHRINK])) b[H_STARS]+=5; break;
         case N_Hegemony: dmg=15+3*u; b[SP_ENERGY]+=2+u; break;
         case N_LunarBlast: dmg=4+u; repeats=b[SP_SKILLS]; break;
         case N_ParticleWall: block=9+3*u; break;
@@ -958,7 +1056,7 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
             if(special_shoot(b,e,14+4*u,1,1)) r[I_STRETCH]+=b[SP_LAST_DAMAGE];
             break;
         case N_BowSmack: dmg=8+3*u; if(attached) ++b[ENERGY]; break;
-        case N_Brace: b[H_AIM]+=(8+3*u)*spend; break;
+        case N_Brace: b[H_AIM]+=(8+3*u)*(spend+inv_x_bonus(b)); break;
         case N_ChoFirm: sp_gain_block(b,c,5+2*u,1+(b[SP_AWAY]<b[SP_ARROWS])); break;
         case N_ChoReady: block=7+2*u; b[H_AIM]+=3+u; break;
         case N_DivineShot: special_shoot(b,e,40+10*u,1,1); break;
@@ -972,7 +1070,7 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_QuickShot: special_shoot(b,e,10+3*u,1,1); break;
         case N_Quiver: ++b[SP_ARROWS]; sp_arrow_view(b); break;
         case N_Recall: sp_dislodge(b,j,attached); break;
-        case N_RepeatShot: special_shoot(b,e,13+3*u,spend,1); break;
+        case N_RepeatShot: special_shoot(b,e,13+3*u,spend+inv_x_bonus(b),1); break;
         case N_SkyShot: special_shoot(b,e,30+10*u,1,1); break;
         case N_TheShot: special_shoot(b,e,20+5*u,1,1); break;
         case N_TrickShot: if(special_shoot(b,e,13+2*u,1,1)) extra=2+u; break;
@@ -991,16 +1089,15 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_DislikeYou:
             b.hit(e,8+u,b[SHRINK]);
             if(b[e] && !inv_artifact(b,j)) {
-                bool lamp=inv_has(r,IR_Unsettling) && r[I_LAMP]!=1;
-                if(lamp)r[I_LAMP]=2;
-                b[SP_DISLIKE+j]+=(50+25*u)*(1+int(lamp));
+                b[SP_DISLIKE+j]+=inv_debuff_value(b,50+25*u);
+                nc_debuff_applied(b,e);
             }
             break;
         case N_WahBlast: dmg=14+4*u; repeats=1+bool(song&6); aoe=true; break;
         case N_WahSymphony: dmg=6+(4+2*u)*sp_count(b,2); aoe=true; break;
         case N_KiWhip: dmg=5+u; b[SP_ENERGY]+=2+u; break;
         case N_ChoKi: {
-            int prev=r[I_STRETCH]; sp_gain_block(b,c,8+3*u); r[I_STRETCH]=prev; break;
+            int prev=r[I_STRETCH]; sp_gain_block(b,c,8+3*u); r[I_STRETCH]=prev*2; break;
         }
         case N_ChoLimbs: sp_gain_block(b,c,5+2*u,2); break;
         case N_KiRest: b[SP_ENERGY]+=4+u; if(song&3) ++r[I_RETAIN]; break;
@@ -1009,8 +1106,7 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_SteadyCadence: extra=__popc(song); b[SP_MELODY]=0; break;
         case N_DeepStretch: r[I_STRETCH]+=7+3*u; extra=1; break;
         case N_Timber:
-            b.hit(e,22+5*u,b[SHRINK]);
-            if(!b[e]) sp_victims(b,30+5*u,false);
+            if(b.hit(e,22+5*u,b[SHRINK])) sp_victims(b,30+5*u,false);
             break;
         case N_ViolentChord: b[SP_VIOLENT]+=7+2*u; break;
         case N_Lullaby: b[SP_LULLABY]+=16+4*u; break;
@@ -1019,13 +1115,14 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_SorrowfulStrike:
             b.hit(e,13+4*u,b[SHRINK]); sp_generate(b,2*N_Sadness+1); break;
         case N_Optimism: {
-            int kept=0;
-            for(int i=0;i<b[NH];++i) {
-                int id=b[HAND+i];
-                if(type(id)==N_Sadness) b[EXHAUST+b[NX]++]=id;
-                else b[HAND+kept++]=id;
+            int count=b[NH],exhausted=0;
+            for(int i=0;i<count;) {
+                if(type(b[HAND+i])!=N_Sadness) { ++i; continue; }
+                b[EXHAUST+b[NX]++]=sx_remove(b,0,i);
+                --count; ++exhausted;
+                inv_fire_exhaust(b,1);
             }
-            extra=(1+u)*(b[NH]-kept); b[NH]=kept; break;
+            extra=(1+u)*exhausted; break;
         }
         case N_Vitriol: weak=2+u;
             for(int i=0;i<2;++i) sp_generate(b,2*N_Sadness+1);
@@ -1038,7 +1135,7 @@ D void special_play(Battle& b,int c,int e,int& dmg,int& block,int& repeats,
         case N_MourningBlow: dmg=10+5*u; break;
         case N_PunchOfJoy:
             b.hit(e,14+2*u,b[SHRINK]); sp_transform_sadness(b,2*N_Joy+1,1+u); break;
-        case N_Growth: block=9+3*u; sp_transform_sadness(b,c,1); break;
+        case N_Growth: block=9+3*u; sp_transform_sadness(b,effect_clone_card(b,c),1); break;
     }
 }
 
@@ -1050,8 +1147,9 @@ D void special_melody_draw(Battle& b) {
 D void special_after(Battle& b,int c,int e) {
     int t=type(c),u=upgraded(c);
     if (!b[HP] || b.dead()) return;
+    if(t==N_Encore) ++b[SX_ENCORE];
     if(t==N_Bounce && b[NS] && type(b[DISCARD+b[NS]-1])==t) b[DISCARD+b[NS]-1]|=65536;
-    if(b[SX_FREE] && !inv_route(b)[I_IN_FLIGHT]) --b[SX_FREE];
+    if(b[SX_FREE] && inv_manual_play(b) && !inv_route(b)[I_IN_FLIGHT]) --b[SX_FREE];
     if(card_kind(t)==2 && ++b[SP_SKILLS]%3==0)
         for(int p=1;p<4;++p) sp_retrieve(b,p,N_MakeItSo);
     int new_notes=__popc(b[SP_FIRST]);
@@ -1062,26 +1160,26 @@ D void special_after(Battle& b,int c,int e) {
         b[SP_TEMP_STR]+=bonus;
     }
     if (b[SP_BLUEDOT] && b[PLAYED]>=5 && !b[SP_BLUEDOT_PAID]) {
-        b[SP_BLUEDOT_PAID]=1; b[SP_DRAW]+=b[SP_BLUEDOT];
+        b[SP_BLUEDOT_PAID]=1; b[STATE_SIZE+171]+=b[SP_BLUEDOT];
     }
-    // Skittish grants block at attack completion, before Black Hole.
-    if(inv_attack(c) && b[SP_HOLE])Extension{b}.finish_attack();
+    // Skittish resolves before both Black Hole and Violent Chord.
+    if(inv_attack(c) && (b[SP_HOLE] || b[SP_VIOLENT]))Extension{b}.finish_attack();
     int gained=b[H_STARS]-b[SP_PREV_STARS];
-    if(t<85 && !(c&(1<<28))) gained+=card_index[t].stars;
+    if(t<85 && !inv_route(b)[I_REPLAY]) gained+=b[SP_STAR_SPENT];
     if (gained>0) {
         b[SP_GAINED]+=gained;
-        sp_victims(b,b[SP_HOLE],true);
+        if(b[SP_HOLE]) sp_victims(b,b[SP_HOLE],true);
     }
-    if (card_index[t].stars>0 && !(c&(1<<28))) sp_victims(b,b[SP_HOLE],true);
+    if (b[SP_STAR_SPENT]>0 && !inv_route(b)[I_IN_FLIGHT] && b[SP_HOLE]) sp_victims(b,b[SP_HOLE],true);
     if(b[SP_FIRST]&4) b[H_AIM]+=b[SP_TUNE];
-    if(b[SP_FIRST]&2) b[BLOCK]+=b[SP_SONG];
+    if(b[SP_FIRST]&2) {Route r=inv_route(b);effect_unpowered_block(b,r,b[SP_SONG]);}
     if((b[SP_FIRST]&1) && b[SP_VIOLENT] && !b[SX_DEFER]) {
         // A shuffle can suspend the draw on a Stratagem prompt. The
         // Wah listener belongs after the interrupted play is resolved.
         if(b[1280]==N_Stratagem)b[SP_FIRST]|=8;
         else {Route r=inv_route(b);inv_random_damage(b,r,b[SP_VIOLENT]);}
     }
-    if(b[SP_FIRST] && b[SP_MELODY]==7) b[BLOCK]+=b[SP_LULLABY];
+    if(b[SP_FIRST] && b[SP_MELODY]==7) {Route r=inv_route(b);effect_unpowered_block(b,r,b[SP_LULLABY]);}
     if (!inv_route(b)[I_IN_FLIGHT] && (t==N_ParticleWall || t==N_ShiningStrike || t==N_MourningBlow) && b[NS] &&
         type(b[DISCARD+b[NS]-1])==t) {
         int used=b[DISCARD+--b[NS]];

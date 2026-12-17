@@ -190,14 +190,15 @@ def cuda_inventory():
 
 
 def pack_inventory(relics=None, potions=None):
-    """Low ownership words, base potion slots, high words and two belt slots."""
+    """Ownership words, potion slots, belt slots and excess Circlet copies."""
     if isinstance(relics, str) or isinstance(potions, str):
         raise TypeError("Inventory arguments must be sequences of model names")
     relics, potions = list(relics or ()), list(potions or ())
     if len(potions) > (5 if "PotionBelt" in relics else 3):
         raise ValueError("Potion count exceeds belt capacity")
-    if len(set(relics)) != len(relics):
-        raise ValueError("Duplicate relics cannot be represented by an ownership bit")
+    extra = max(0, relics.count("Circlet")-1)
+    if len(set(relics)) + extra != len(relics):
+        raise ValueError("Only Circlet is stackable")
     mask = 0
     for name in relics:
         if name not in LOADOUT_RELICS:
@@ -209,4 +210,4 @@ def pack_inventory(relics=None, potions=None):
         if name not in POTIONS:
             raise ValueError(f"Unsupported potion {name!r}")
         ids.append(POTIONS.index(name))
-    return tuple(words[:4] + ids[:3] + words[4:] + ids[3:])
+    return tuple(words[:4] + ids[:3] + words[4:] + ids[3:] + [extra])
